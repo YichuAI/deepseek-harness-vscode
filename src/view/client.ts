@@ -639,6 +639,7 @@ export const CLIENT_SCRIPT = /* js */ `
     renderSearch(state);
     renderInspector(state);
     renderModelBar(state);
+    renderAccessBar(state);
     if (settingsOpen()) renderSettings(state);
   }
 
@@ -1332,6 +1333,57 @@ export const CLIENT_SCRIPT = /* js */ `
 
     fillSelect($('model-pick'), modelOptions(key), key);
     renderEfforts(key, sel.reasoningEffort);
+  }
+
+  // Execution access used to be reachable only through a command-palette entry,
+  // with no way to see the value the host was actually using. This row carries
+  // the same controlPreset action the palette uses, plus the current projection.
+  var accessBarSig = null;
+
+  function renderAccessBar(state) {
+    var bar = $('access-bar');
+    var live = state.connection === 'connected' && !!state.activeSessionId
+      && supported('commands/execute');
+    if (!live) {
+      bar.style.display = 'none';
+      accessBarSig = null;
+      return;
+    }
+    bar.style.display = '';
+    var preset = typeof state.permissionPreset === 'string' ? state.permissionPreset : '';
+    var sig = preset + '|' + (state.sending ? '1' : '0');
+    if (sig === accessBarSig) return;
+    accessBarSig = sig;
+    // A host may publish a deployment-specific preset. Keep it visible rather
+    // than silently pretending the session is workspace-write. Reset to the
+    // host-default option when the projection goes away, otherwise the select
+    // would keep showing the last value the host actually stopped using.
+    if (preset !== '') {
+      var extra = null;
+      var opts = $('permission-pick').options || [];
+      for (var i = 0; i < opts.length; i++) if (opts[i].value === preset) extra = opts[i];
+      if (extra === null) {
+        extra = document.createElement('option');
+        extra.value = preset;
+        extra.textContent = preset;
+        $('permission-pick').appendChild(extra);
+      }
+      $('permission-pick').value = preset;
+    } else {
+      $('permission-pick').value = '';
+    }
+    // Write access is a safety-relevant state, not just another dropdown:
+    // colour the tag and explain the preset on hover so it is visible at a
+    // glance whether this session's tools may modify files on disk.
+    bar.className = 'model-bar'
+      + (preset === 'read-only' ? ' access-readonly'
+        : (preset === 'workspace-write' || preset === 'danger-full-access') ? ' access-write' : '');
+    $('access-slot').title = preset === 'read-only'
+      ? 'Session tools can only read files'
+      : (preset === 'workspace-write' || preset === 'danger-full-access')
+        ? 'Session tools can write inside the workspace'
+        : 'Filesystem access for this session tools';
+    $('access-note').textContent = state.sending ? 'applies from the next turn' : '';
   }
 
   /**
@@ -2118,6 +2170,10 @@ export const CLIENT_SCRIPT = /* js */ `
   });
   $('effort-pick').addEventListener('change', () => {
     applyModel($('model-pick').value, $('effort-pick').value);
+  });
+
+  $('permission-pick').addEventListener('change', () => {
+    post({ type: 'controlPreset', preset: $('permission-pick').value });
   });
 
   $('btn-search').addEventListener('click', () => {

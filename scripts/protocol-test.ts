@@ -387,7 +387,7 @@ type AuthMode = 'none' | 'cookie'
  */
 const PRESENT_CONTROLS = new Set<string>([
   'session/fork', 'session/rename', 'session/selectModel', 'session/updateQueue',
-  'workspace/archiveSession', 'session/page', 'workspace/create', 'session/modelCatalog',
+  'workspace/archiveSession', 'session/page', 'workspace/create', 'models/catalog', 'session/modelCatalog',
   'commands/execute', 'commands/list', 'session/search', 'session/attachment',
   'fileReferences/list',
 ])
@@ -554,8 +554,9 @@ function makeHarness(auth: AuthMode, controls: Set<string>): {
         return controls.has('session/updateQueue') ? { status: 200, body: okBody({ accepted: true }) } : missing()
       case 'workspace/archiveSession':
         return controls.has('workspace/archiveSession') ? { status: 200, body: okBody({ accepted: true }) } : missing()
+      case 'models/catalog':
       case 'session/modelCatalog':
-        return controls.has('session/modelCatalog')
+        return controls.has(endpoint)
           ? { status: 200, body: okBody({
               default: { provider: 'deepseek', model: 'deepseek-v4-pro' },
               routableProviders: ['deepseek'],
@@ -1158,8 +1159,24 @@ async function main(): Promise<void> {
     { request: { sessionId: 'session-1', provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' } })
 
   const catalog = await client.modelCatalog()
-  eq('modelCatalog returns the provider groups with reasoning efforts',
-    catalog.groups[0]?.models[0]?.reasoning?.efforts.map((e) => e.id) ?? [], ['high'])
+  const catalogRpc = harness.seen.rpc.filter((r) => r.endpoint === 'models/catalog' || r.endpoint === 'session/modelCatalog').at(-1)
+  // A host that serves only the pre-0.2.3 spelling must still work: the alias
+  // chain in wire.ts resolves it with no call site knowing the version.
+  const legacyControls = new Set(PRESENT_CONTROLS)
+  legacyControls.delete('models/catalog')
+  const legacy = makeHarness('none', legacyControls)
+  const legacyPort = await legacy.start()
+  const legacyAuth = new BrowserSessionAuth({
+    host: '127.0.0.1', port: legacyPort, store: { load: async () => undefined, save: async () => {} }, log: () => {},
+  })
+  const legacyClient = new HarnessClient({ host: '127.0.0.1', port: legacyPort, auth: legacyAuth, log: () => {} })
+  const legacyOk = await legacyClient.connect().then(() => legacyClient.modelCatalog().then(c => c.groups.length > 0)).catch(() => false)
+  const legacyGate = legacyClient.supports('session/modelCatalog')
+  legacyClient.dispose()
+  await legacy.stop()
+  eq('modelCatalog prefers models/catalog, falls back to the legacy name, and gates on either',
+    [catalogRpc?.endpoint, catalog.groups[0]?.models[0]?.reasoning?.efforts.map((e) => e.id) ?? [], legacyOk, legacyGate],
+    ['models/catalog', ['high'], true, true])
 
   check('updateQueue steer answers without throwing',
     (await client.updateQueue('session-1', 'item-1', { kind: 'steer' })) !== undefined)
@@ -2098,6 +2115,30 @@ async function main(): Promise<void> {
       { ...modelState, activeSessionId: undefined })
     check('neither does a panel with no session — the choice is per session',
       (noSession.el('model-bar')['style'] as Record<string, string>)['display'] === 'none')
+
+    // Execution access is a safety-relevant knob: the bar shows the host's real
+    // preset, marks read-only vs writable, and resets when the projection clears.
+    const access = bootWebviewInteractive(CLIENT_SCRIPT, HTML_SKELETON, {
+      activeSessionId: 'session-1',
+      capabilities: { 'commands/execute': true },
+      permissionPreset: 'read-only',
+    })
+    check('the access bar shows the host permission preset as read-only',
+      (access.el('access-bar')['style'] as Record<string, string>)['display'] !== 'none'
+      && String(access.el('access-bar')['className']).includes('access-readonly')
+      && access.el('permission-pick')['value'] === 'read-only'
+      && String(access.el('access-slot')['title']).includes('only read'))
+    const accessBase = { connection: 'connected', activeSessionId: 'session-1', capabilities: { 'commands/execute': true } }
+    access.push({ ...accessBase, permissionPreset: 'workspace-write' })
+    access.el('permission-pick')['value'] = 'workspace-write'
+    fire(access.el('permission-pick'), 'change')
+    check('switching access posts controlPreset and flags the writable state',
+      access.actions.at(-1)?.['type'] === 'controlPreset'
+      && access.actions.at(-1)?.['preset'] === 'workspace-write'
+      && String(access.el('access-bar')['className']).includes('access-write'))
+    access.push({ ...accessBase, permissionPreset: undefined })
+    eq('when the host stops publishing a preset the select returns to host default',
+      access.el('permission-pick')['value'], '')
 
     // A provider can drop out of the catalog between turns. Showing the first
     // remaining model as if it were current would be a lie about what the next
@@ -3079,7 +3120,35 @@ async function main(): Promise<void> {
           }],
         },
       })
-      check('the store builds a review for a two-hunk diff', id !== undefined)
+      // 0.3.0 makes `apply_patch` the default file-mutation tool (it follows
+      // `edit`). Its commit result carries the same `{path, oldText, newText}`
+      // diff shape, so the store must accept it too — otherwise every patch
+      // would hit disk with no review card and no way back.
+      const patchId = store.createFromToolResult({
+        sessionId: 'session-m2',
+        callId: 'call-m2-apply-patch',
+        toolName: 'apply_patch',
+        arguments: JSON.stringify({ input: '*** Begin Patch\n*** Update File: src/patch.ts\n*** End Patch' }),
+        resultMeta: {
+          diffs: [{ path: 'src/patch.ts', oldText: 'before', newText: 'after' }],
+        },
+      })
+      // Any future dsh file tool, whatever its name, is recognised from its
+      // diff payload — not from an ever-growing whitelist.
+      const futureId = store.createFromToolResult({
+        sessionId: 'session-m2',
+        callId: 'call-m2-future-tool',
+        toolName: 'rewrite_anything_v9',
+        arguments: '{}',
+        resultMeta: { diffs: [{ path: 'src/future.ts', oldText: 'old', newText: 'new' }] },
+      })
+      const patchSummary = store.summaries('session-m2').find((r) => r.id === patchId)
+      check('file mutations build revertable reviews by diff shape, for any tool name',
+        id !== undefined && patchId !== undefined && futureId !== undefined
+        && patchSummary?.toolName === 'edit'
+        && patchSummary?.files[0]?.hunks[0]?.preview === 'after'
+        && patchSummary?.files[0]?.hunks[0]?.removedLines === 1
+        && store.summaries('session-m2').find((r) => r.id === futureId)?.files[0]?.hunks[0]?.preview === 'new')
       const summary = store.summaries('session-m2').find((r) => r.id === id)!
       const f = summary.files[0]!
       eq('every hunk reaches the card, in order', f.hunks.map((x) => x.id), ['h0', 'h1'])

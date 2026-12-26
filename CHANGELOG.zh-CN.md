@@ -5,6 +5,25 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.2] — 2026-12-26
+
+一句话：**dsh 0.3.0 不用换插件就能跑，侧边栏也能一眼看出当前会话能不能写盘。**
+
+### 新增
+
+- **容纳版本漂移，而不是卡版本号。** RPC 名走别名链（`METHOD_ALIASES`，新名优先），能力探测把命中结果归一到同一个 canonical key；旧的 `session/modelCatalog` 与 0.2.3+ 的 `models/catalog` 都能用，客户端记住真机上胜出的那个拼写。文件 review 彻底不再枚举工具名：以 `meta.diffs` 为准，参数 fallback 看形状（`oldText`/`newText` 还是 `content`）。`apply_patch` 以及以后任何补丁形状的工具，不改代码就能进回退链路。
+- **执行权限，看得见也分得清。** 输入框下方的 `access ▾` 栏显示 Host 的 `permissions.currentValue` 投影，改动时发 `controlPreset`。`read-only` 绿色、`workspace-write` / `danger-full-access` 琥珀色；部署自定义的预设会补进下拉，不会默认当成 workspace-write。悬停解释该档位允许什么；窄侧栏下顶栏按钮也不再被挤扁。
+
+### 修复
+
+- Host 不再发布权限预设时，下拉回到 `host default`，不再留在上一次的值上。
+
+### 验证
+
+- 协议断言 **602 → 605**：access 栏渲染、`controlPreset` 动作、投影清空后重置。
+- `tsc --noEmit` 干净；e2e 链路全过；版本门禁 **52** 全过。
+- 实机 `dsh 0.3.0-rc.1`（Node 24.24.0）：控制面 **13/13**、`models/catalog` 经别名解析成功、集成 **15/16**（唯一失败是隔离测试目录缺 `DEEPSEEK_API_KEY`，非协议断点）。
+
 ## [0.4.1] — 2026-10-22
 
 一句话：**模型和思考深度进了编辑器，「打开网页」也终于有了一键端到端验证。**

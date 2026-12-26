@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),  
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] — 2026-12-26
+
+Tagline: **dsh 0.3.0 no longer needs a new plugin to work, and the sidebar now shows whether this session can write to disk.**
+Tagline (ZH): **dsh 0.3.0 不需要新插件就能跑，侧边栏也能一眼看出当前会话能不能写盘。**
+
+### Added
+
+- **Version-drift tolerance, not a version check.** RPC names are resolved through an alias chain (`METHOD_ALIASES`, newest spelling first) with capability probing folded back onto one canonical key. The old `session/modelCatalog` and 0.2.3+ `models/catalog` both work; the client remembers whichever spelling won on the live Host. File reviews no longer enumerate tool names at all: `meta.diffs` is the signal, and argument fallback reads shape (`oldText`/`newText` vs `content`). `apply_patch` and any future patch-shaped tool land in the review lane without a code change.
+- **Execution access, visible and coloured.** An `access ▾` bar under the composer shows the Host's `permissions.currentValue` projection and posts `controlPreset` on change. `read-only` is green, `workspace-write` / `danger-full-access` amber, and a deployment-specific preset is added to the dropdown instead of being silently mislabelled. Hover explains what the preset permits; the header no longer squeezes on a narrow sidebar.
+
+### Fixed
+
+- The access dropdown reset to `host default` when the Host stopped publishing a preset, instead of keeping the last value on screen.
+
+### Verification
+
+- Protocol assertions **602 → 605**: access-bar rendering, `controlPreset` action, and reset on projection clearing.
+- `tsc --noEmit` clean; e2e chains passed; version gate **52** passed.
+- Live `dsh 0.3.0-rc.1` under Node 24.24.0: control surface **13/13**, `models/catalog` resolved via alias, integration **15/16** (the one failure is `MISSING_CREDENTIAL` in the isolated test home, not a protocol break).
+
 ## [0.4.1] — 2026-10-22
 
 Tagline: **model and thinking depth moved into the editor, and "Open Web UI" finally has a one-command end-to-end check.**

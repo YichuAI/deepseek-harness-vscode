@@ -846,7 +846,7 @@ export class AppController {
         // …) rather than mutating it in place.
         const st = this.d.getState()
         const versionBefore = this.model?.version ?? -1
-        const before = [st.snapshot, st.canStop, st.control, st.sessionUsage]
+        const before = [st.snapshot, st.canStop, st.control, st.sessionUsage, st.permissionPreset]
         for (const f of frames) { this.captureFrame(f); this.applyMuxFrame(f) }
         // Fold the model into UiState ONCE per batch. Doing it inside the
         // per-frame loop meant a full `snapshot()` — a filter plus a spread over
@@ -865,6 +865,7 @@ export class AppController {
         const moved = (this.model?.version ?? -1) !== versionBefore
           || now.snapshot !== before[0] || now.canStop !== before[1]
           || now.control !== before[2] || now.sessionUsage !== before[3]
+          || now.permissionPreset !== before[4]
         if (moved || this.inspectorOpen) this.d.pushState()
       })
     } catch (e) {
@@ -1678,6 +1679,20 @@ export class AppController {
       }
     }
 
+    // Permission preset. The webview used to have no control for this at all:
+    // the only route was a command-palette entry whose quick pick did not show
+    // the current value. `permissions.currentValue` is a host projection, so
+    // read it here alongside the queue instead of guessing from the events.
+    const permissions = values.permissions
+    const currentPreset = permissions !== null && typeof permissions === 'object'
+      ? (permissions as Record<string, unknown>).currentValue
+      : undefined
+    const preset = typeof currentPreset === 'string' && currentPreset !== '' ? currentPreset : undefined
+    if (preset !== undefined && preset !== this.d.getState().permissionPreset) {
+      this.d.setState({ permissionPreset: preset })
+      this.d.pushState()
+    }
+
     // Token usage + session stats projections.
     const projection: SessionUsageProjection = {
       ...(values.tokenUsage !== undefined ? { tokenUsage: values.tokenUsage as SessionUsageProjection['tokenUsage'] } : {}),
@@ -1740,7 +1755,22 @@ export class AppController {
   async setPreset(preset: string): Promise<void> {
     const sid = this.activeSessionId
     if (sid === undefined) return
-    await this.runControl(() => this.d.client.setPermissionPreset(sid, preset), 'permission')
+    const previous = this.d.getState().permissionPreset
+    if (previous !== preset) {
+      this.d.setState({ permissionPreset: preset })
+      this.d.pushState()
+    }
+    const res = await this.runControl(() => this.d.client.setPermissionPreset(sid, preset), 'permission')
+    // `/permission` can answer `matched: false` without throwing. Restore the
+    // host's value in that case; the next projection refresh is authoritative.
+    if (res === undefined || res.matched === false) {
+      if (previous !== undefined && previous !== preset) {
+        this.d.setState({ permissionPreset: previous })
+        this.d.pushState()
+      }
+      return
+    }
+    this.d.notifyInfo(`DeepSeek Harness: execution access set to ${preset}.`)
   }
 
   /**

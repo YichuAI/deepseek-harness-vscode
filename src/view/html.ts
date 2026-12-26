@@ -103,6 +103,17 @@ export const HTML_SKELETON = /* html */ `
       </label>
       <span id="model-note" class="model-note"></span>
     </div>
+    <div id="access-bar" class="model-bar" style="display:none;">
+      <label id="access-slot" class="model-slot" title="Filesystem access for this session tools">
+        <span class="model-tag">access</span>
+        <select id="permission-pick">
+          <option value="">host default</option>
+          <option value="read-only">read-only</option>
+          <option value="workspace-write">workspace-write</option>
+        </select>
+      </label>
+      <span id="access-note" class="model-note"></span>
+    </div>
     <div id="atfile-hint" class="atfile-hint">Tip: type @ to reference a file — the agent reads it itself, nothing is pasted. / for commands.</div>
   </div>
 

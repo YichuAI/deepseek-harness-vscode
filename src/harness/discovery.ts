@@ -16,14 +16,12 @@
  *      (`$DSH_HOME/profiles/<name>/cordis.patch.yml`) can carry a `webserver`
  *      entry with an explicit `port`. That is read from config alone — no
  *      probing, no guesswork.
- *   2. **The Host's own refusal.** An unauthenticated request to a dsh Host
- *      answers with HTTP 401 and the exact sentence
- *      "dsh web authentication required; reopen the URL printed by dsh web."
- *      That text comes from the connection carrier's fence, *not* the web
- *      frontend, so it is emitted whichever entry point booted the Host. It is
- *      therefore a fingerprint: any loopback listener that answers it is a Host
- *      this plugin can attach to with a cookie minted from
- *      `$DSH_HOME/.credentials.yaml`.
+ *   2. **The Host's own refusal.** Older Hosts answer an unauthenticated `/`
+ *      with HTTP 401 and the exact sentence "dsh web authentication required;
+ *      reopen the URL printed by dsh web." Newer ones (0.2.3-alpha, verified)
+ *      answer the same 401 with a small HTML sign-in page titled
+ *      "Connect to this Host". Both are Host-only fingerprints, so either one
+ *      identifies a Host this plugin can attach to.
  *
  * Ports to probe come from the OS listener table (netstat / lsof / /proc/net/tcp)
  * rather than a blind range scan: a few dozen listeners resolve in about a
@@ -47,6 +45,12 @@ import { httpRequest } from './http.ts'
  * what makes it usable as an identity check.
  */
 export const DSH_FENCE_FINGERPRINT = 'dsh web authentication required'
+
+/**
+ * Title of the sign-in page newer Hosts serve at `/` to anonymous callers.
+ * Still a 401 — the status alone is not a fingerprint, any service can emit it.
+ */
+export const DSH_CONNECT_PAGE_TITLE = 'Connect to this Host'
 
 /**
  * CSS custom property only the dsh web shell defines.
@@ -81,7 +85,9 @@ export async function probeHost(
 ): Promise<HostProbe> {
   try {
     const res = await httpRequest({ host, port, method: 'GET', path: '/', timeoutMs })
-    if (res.status === 401 && res.body.includes(DSH_FENCE_FINGERPRINT)) return 'dsh-host'
+    if (res.status === 401 && (
+      res.body.includes(DSH_FENCE_FINGERPRINT) || res.body.includes(DSH_CONNECT_PAGE_TITLE)
+    )) return 'dsh-host'
     if (res.status === 200 && res.body.includes(DSH_BOOT_MARKER)) return 'dsh-host'
     return 'foreign'
   } catch {

@@ -14,8 +14,8 @@ body {
 .bar { padding: 8px 10px; border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,.2)); }
 .brand-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,.2)); }
 .brand-bar img { width: 20px; height: 20px; flex-shrink: 0; }
-.brand-bar .brand-name { font-weight: 600; font-size: 12px; flex: 1; }
-.brand-bar .toolbar { display: flex; gap: 2px; }
+.brand-bar .brand-name { font-weight: 600; font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-bar .toolbar { display: flex; gap: 2px; flex: 0 0 auto; }
 .brand-bar .toolbar button { padding: 2px 6px; font-size: 11px; }
 .toggle-badge { font-size: 9px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 8px; padding: 0 4px; margin-left: 2px; }
 .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
@@ -325,8 +325,11 @@ textarea { resize: none; min-height: 60px; max-height: 200px; width: 100%; }
 /* Model + thinking depth, one row under the composer: two labelled selects so
    the choice is visible while typing, not buried in the settings panel. */
 .model-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 0 0; }
+.model-bar + .model-bar { margin-top: 4px; }
 .model-slot { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .model-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--vscode-descriptionForeground); flex: 0 0 auto; }
+.model-bar.access-readonly .model-tag { color: var(--vscode-charts-green, #2da44e); font-weight: 600; }
+.model-bar.access-write .model-tag { color: var(--vscode-charts-yellow, #ca9c2e); font-weight: 600; }
 .model-bar select { flex: 1 1 auto; min-width: 0; width: auto; font-size: 11px; padding: 2px 4px; }
 .model-note { font-size: 10px; color: var(--vscode-descriptionForeground); flex: 0 0 auto; }
 

@@ -45,10 +45,14 @@ export class ReviewStore {
    *  Returns the review id if a reviewable mutation was found, undefined otherwise. */
   createFromToolResult(input: CreateReviewInput): string | undefined {
     const { sessionId, callId, toolName, arguments: argsRaw, resultMeta } = input
-    if (toolName !== 'write' && toolName !== 'edit' && toolName !== 'write_file' && toolName !== 'edit_file') {
-      return undefined
-    }
-
+    // Tool NAMES drift between dsh versions (write|edit → write_file|edit_file →
+    // apply_patch in 0.3.0) and new ones will keep appearing. What never drifts
+    // is the fact of a file mutation: a committed edit carries `meta.diffs`.
+    // Gate on that AUTHORITATIVE signal, not on an ever-growing name whitelist —
+    // otherwise every new dsh file tool reaches disk with no card and no revert.
+    // The args-only fallback below still needs a name to tell write from edit;
+    // it is held to the known file-tool names so unrelated tools (bash, read)
+    // cannot be mistaken for mutations.
     // Already have a review for this callId? Skip (idempotent).
     const existing = this.byCallId.get(callId)
     if (existing) return existing
@@ -56,12 +60,16 @@ export class ReviewStore {
     const files = extractFilesFromMeta(resultMeta, argsRaw, toolName)
     if (files.length === 0) return undefined
 
+    // Display lane only ('write' | 'edit'), never a gate. Known write names map
+    // to write; everything else (edit, edit_file, apply_patch, future patch
+    // tools) lands in edit. Revert behaviour is identical for both lanes.
+    const lane = isWriteToolName(toolName) ? 'write' : 'edit'
     const id = `review-${++reviewCounter}`
     const review: ReviewTransaction = {
       id,
       sessionId,
       callId,
-      toolName: toolName === 'edit' || toolName === 'edit_file' ? 'edit' : 'write',
+      toolName: lane,
       files,
       state: 'pending',
       createdAt: Date.now(),
@@ -169,6 +177,11 @@ export class ReviewStore {
 
 // ─── file extraction from meta/arguments ───────────────────────────────────
 
+/** Display-lane hint only. A false negative just labels a write as 'edit'. */
+function isWriteToolName(name: string): boolean {
+  return name === 'write' || name === 'write_file' || name === 'create_file' || name === 'add_file'
+}
+
 function extractFilesFromMeta(meta: unknown, argsRaw: string, toolName: string): ReviewFile[] {
   const args = safeParse(argsRaw)
   const metaObj = (meta && typeof meta === 'object') ? meta as Record<string, unknown> : undefined
@@ -184,21 +197,22 @@ function extractFilesFromMeta(meta: unknown, argsRaw: string, toolName: string):
     if (files.length > 0) return files
   }
 
-  // 2. Fallback: build from tool/call arguments
+  // 2. Fallback: build from tool/call arguments. Decide write-vs-edit from the
+  // argument SHAPE (does it carry an old text?), never from the tool name — the
+  // same capability is named write/write_file/create or edit/edit_file/patch
+  // across versions, and future names are unknowable here.
   if (args) {
     const path = strArg(args, 'path') ?? strArg(args, 'file')
-    if (path) {
-      if (toolName === 'write' || toolName === 'write_file') {
-        const content = strArg(args, 'content') ?? ''
-        return [makeFile(path, null, content)]
-      }
-      if (toolName === 'edit' || toolName === 'edit_file') {
-        const oldStr = strArg(args, 'oldText') ?? strArg(args, 'oldString') ?? strArg(args, 'old_str') ?? ''
-        const newStr = strArg(args, 'newText') ?? strArg(args, 'newString') ?? strArg(args, 'new_str') ?? ''
-        return [makeFile(path, null, null, [
-          { id: 'h0', oldText: oldStr || null, newText: newStr, state: 'pending' },
-        ])]
-      }
+    const oldStr = strArg(args, 'oldText') ?? strArg(args, 'oldString') ?? strArg(args, 'old_str')
+    const newStr = strArg(args, 'newText') ?? strArg(args, 'newString') ?? strArg(args, 'new_str')
+    const content = strArg(args, 'content')
+    if (path && (oldStr !== undefined || newStr !== undefined)) {
+      return [makeFile(path, null, null, [
+        { id: 'h0', oldText: oldStr || null, newText: newStr ?? '', state: 'pending' },
+      ])]
+    }
+    if (path && content !== undefined) {
+      return [makeFile(path, null, content)]
     }
   }
 

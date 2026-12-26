@@ -96,29 +96,27 @@ VS Code reads the workspaces and sessions the browser already has, and continues
 
 *Top left: the same session at the same moment in two clients — nothing imported, mirrored or forked. Top right: "Diff" is VS Code's own diff editor, not a webview imitation — the left side is the text the plugin captured before the change. Bottom left: the conversation lives in the sidebar, tool rows and changed-files card included. Bottom right: the browser side, untouched.*
 
-## What's new in v0.4.1
+## What's new in v0.4.2
 
-**Pick the model in the editor, and prove "Open Web UI" works without opening a browser.**
+**dsh 0.3.0 works without a new plugin, and the sidebar tells you whether this session can write to disk.**
 
-Two changes landed. Model and thinking-depth selection now lives in VS Code — a `model ▾` / `thinking ▾` bar under the composer, and a Model group in the ⚙ Settings panel, both going through the Host's `session/selectModel` and persisting as a durable `model/selection` event. And `npm run verify-webui` mints a cookie through the extension's own `BrowserSessionAuth` and hits the live Host: `401` with no cookie, `200` with the minted one — a one-command end-to-end check instead of trusting the unit test.
+The Host's RPC names and file tools keep moving. Instead of chasing each rename, the client now resolves methods through an alias chain and builds file reviews from the shape of `meta.diffs` — so `models/catalog` and `apply_patch` work alongside their older spellings, and the next rename needs one table entry rather than a release. On the UI side, an `access ▾` bar shows the Host's real permission preset in colour, so `read-only` and `workspace-write` are no longer a guess.
 
 | | |
 | --- | --- |
-| **Model & thinking depth, in the editor** | A `model ▾` / `thinking ▾` bar under the composer applies from the next turn. The ⚙ Settings panel has a Model group too, with "reset to Host default" and "fall back when unavailable". The choice goes through the Host's `session/selectModel` and lands as a durable `model/selection` event — reload the session and it is still there. |
-| **`npm run verify-webui`** | End-to-end proof that Open Web UI works: it mints a cookie through the extension's own `BrowserSessionAuth`, then hits the live Host — `401` with no cookie (the Host gates `/`), `200` with the minted one. Run it before a release instead of trusting the unit test. |
+| **Automatic version-drift tolerance** | One canonical key per capability, aliases tried newest-first, winner remembered per Host; reviews gated on `meta.diffs` rather than a tool-name whitelist. Verified against live `dsh 0.3.0-rc.1` under Node 24. |
+| **Execution access in the sidebar** | `access ▾` reflects `permissions.currentValue`, posts `controlPreset` on change, colours `read-only` green and writable modes amber, and resets to `host default` when the projection clears. |
 
 Verification:
 
 | Gate | Result |
 | --- | --- |
-| Protocol assertions | **602 assertions** — 533 in v0.3.0 |
+| Protocol assertions | **605 assertions** — 602 in v0.4.1 |
 | End-to-end chains | **96** across 3 of 5 chains |
-| Live Host (`0.2.1-rc.2`) | **42/42**, both authentication paths |
+| Live Host (`0.3.0-rc.1`, Node 24.24.0) | control surface **13/13**, integration **15/16** (one isolated-home `MISSING_CREDENTIAL`) |
 | Version gate | **52** checks |
 
-Most of the 26 new assertions pin the model-selection persistence and that `request/header` can still override it.
-
-The release before this one — v0.4.0 — closed three dead ends (Open Web UI, privileged approvals, and a transcript that re-sent itself) and added the settings panel and first-run prompt. Its notes, and every earlier release's, are in [CHANGELOG.md](./CHANGELOG.md).
+The release before this one — v0.4.1 — put model and thinking-depth selection into the editor and added `npm run verify-webui`. Its notes, and every earlier release's, are in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Requirements
 
@@ -158,7 +156,7 @@ The release before this one — v0.4.0 — closed three dead ends (Open Web UI, 
    Or install the VSIX from [GitHub Releases](https://github.com/YichuAI/deepseek-harness-vscode/releases):
 
    ```bash
-   code --install-extension harness-connector-deepseek-0.4.1.vsix
+   code --install-extension harness-connector-deepseek-0.4.2.vsix
    ```
 
 3. Nothing to configure. The default `sessionMode: "auto"` first does what
@@ -342,7 +340,7 @@ that implements the `0.2.1-alpha.2` server half exactly — so no `dsh web` is
 needed:
 
 ```bash
-npm run protocol-test    # 602 assertions: the two-stream transport split
+npm run protocol-test    # 605 assertions: the two-stream transport split
                          # ($events allowlist vs session/follow), wire negotiation
                          # (dot/slash, cookie gating, event socket), auth and cookie
                          # derivation, {args} payloads (wrapped vs bare), the approval
@@ -459,9 +457,9 @@ npm run build            # esbuild → dist/extension.js
 npm run watch            # rebuild on change
 npm run typecheck
 npm run check-versions   # every version surface must agree with package.json
-npm run protocol-test    # 602 protocol assertions against a fake harness
+npm run protocol-test    # 605 protocol assertions against a fake harness
 npm run protocol-probe   # report what your real dsh web exposes
-npm run package          # → harness-connector-deepseek-0.4.1.vsix
+npm run package          # → harness-connector-deepseek-0.4.2.vsix
 ```
 
 Press `F5` in VS Code to launch an Extension Development Host with the extension loaded.
@@ -583,7 +581,7 @@ That leaves four arrangements, and the honest state of each:
 
 | Scenario | State | What it means |
 | --- | --- | --- |
-| **Local window** | ✅ **Measured** | The supported arrangement and the only one exercised here: **42/42** integration assertions against a live Host on `127.0.0.1:3080`, on top of the 602 protocol and 96 end-to-end assertions. |
+| **Local window** | ✅ **Measured** | The supported arrangement and the only one exercised here: **42/42** integration assertions against a live Host on `127.0.0.1:3080`, on top of the 605 protocol and 96 end-to-end assertions. |
 | **Remote-SSH** | ⚠️ **Not measured** — this machine has no SSH server (`localhost:22` refuses) | Works when the Harness runs **on the remote host**. The extension declares `extensionKind: "workspace"`, so in a remote window its extension host runs on the remote machine: it reads that machine's `$DSH_HOME`, probes that machine's listener table, and talks to that machine's loopback. A Harness on your laptop is unreachable from there — and should be, since the workspace it would edit is not the one you have open. |
 | **WSL** | ⚠️ **Not measured** — `wsl.exe` is on this sandbox's program blacklist, so it could not be launched at all | Same shape as Remote-SSH: run `dsh web` inside the distro. VS Code hands WSL over as an ordinary remote, so nothing WSL-specific is needed. |
 | **Dev container** | ⚠️ **Not measured** — `docker` is not installed here | Same shape again: run `dsh web` inside the container. The container's own `$DSH_HOME/.credentials.yaml` is what gets read, not the host's. |

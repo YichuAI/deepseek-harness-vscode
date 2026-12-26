@@ -95,29 +95,27 @@ VS Code 读取浏览器中已有的工作区和会话，并继续**同一个**�
 
 *左上：同一个会话、同一刻、两个客户端——没有导入，没有镜像，没有分叉。右上：「Diff」打开的是 VS Code 自己的 diff 编辑器，不是 webview 仿的，左边那一侧是插件在改动前抓到的文本。左下：对话就在侧边栏里，工具行和改动卡片都在。右下：浏览器那一侧，原样。*
 
-## v0.4.1 新特性
+## v0.4.2 新特性
 
-**模型在编辑器里选，打开网页也不再需要真的开浏览器才能验证。**
+**dsh 0.3.0 不用换插件就能跑，侧边栏也能一眼看出当前会话能不能写盘。**
 
-两件事落地。模型和思考深度进了 VS Code——输入框下方一条 `model ▾` / `thinking ▾` 栏，加上 ⚙ 设置面板里的 Model 组，都走 Host 的 `session/selectModel`，并以一条 durable 的 `model/selection` 事件落盘。另外 `npm run verify-webui` 通过扩展自身的 `BrowserSessionAuth` 铸 cookie，再打 live Host：无 cookie 是 401（Host 把门），带 cookie 是 200（铸出来的 cookie 真被接受）——发版前一键复现，不必再信单元测试。
+Host 的 RPC 名和文件工具一直在动。这版不再追着每个改名补白名单：方法走别名链解析，文件 review 以 `meta.diffs` 的形状为准——`models/catalog` 和 `apply_patch` 与旧拼写并存，下次改名只需改一行表，不必发一次版。界面上新增 `access ▾` 栏，按颜色显示 Host 的真实权限预设，`read-only` 和 `workspace-write` 不用再猜。
 
 | | |
 | --- | --- |
-| **模型和思考深度，在编辑器里** | 输入框下方的 `model ▾` / `thinking ▾` 栏对下一回合生效。⚙ 设置面板也有 Model 组，带「恢复 Host 默认」「不可用时回退」。选择走 Host 的 `session/selectModel`，落为 durable 的 `model/selection` 事件——重载会话仍在。 |
-| **`npm run verify-webui`** | 打开网页的端到端验证：通过扩展自身的 `BrowserSessionAuth` 铸 cookie，再打 live Host——无 cookie 是 401（Host 把门），带 cookie 是 200。发版前跑一遍替代「信单元测试」。 |
+| **自动容纳版本漂移** | 每个能力一个 canonical key，别名按新名优先逐个尝试，并记住当前 Host 胜出的拼写；review 由 `meta.diffs` 触发，而非工具名白名单。已在实机 `dsh 0.3.0-rc.1`（Node 24）验证。 |
+| **侧边栏显示执行权限** | `access ▾` 反映 `permissions.currentValue`，改动时发 `controlPreset`；`read-only` 绿色、可写档位琥珀色；投影清空时回到 `host default`。 |
 
 门禁：
 
 | 关卡 | 结果 |
 | --- | --- |
-| 协议断言 | **602 项断言**——v0.3.0 时 533 |
+| 协议断言 | **605 项断言**——v0.4.1 时 602 |
 | 端到端链路 | **96** 条，覆盖五条里的三条 |
-| 实机 Host（`0.2.1-rc.2`） | **42/42**，两条认证路径都跑过 |
+| 实机 Host（`0.3.0-rc.1`，Node 24.24.0） | 控制面 **13/13**，集成 **15/16**（唯一失败是隔离目录缺 `DEEPSEEK_API_KEY`） |
 | 版本门禁 | **52** 条 |
 
-新增的 26 条断言，大部分钉的是模型选择的持久化，以及 `request/header` 仍能覆盖它。
-
-上一个版本 v0.4.0 关掉了三个死胡同（打开网页、特权审批、以及把自己重发一遍的对话流），并新增了设置面板和首装引导。它的说明、以及更早每个版本的说明，都在 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)。
+上一个版本 v0.4.1 把模型和思考深度选择搬进了编辑器，并加了 `npm run verify-webui`。它的说明、以及更早每个版本的说明，都在 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)。
 
 ## 环境要求
 
@@ -153,7 +151,7 @@ VS Code 读取浏览器中已有的工作区和会话，并继续**同一个**�
    或从 [GitHub Releases](https://github.com/YichuAI/deepseek-harness-vscode/releases) 安装 VSIX：
 
    ```bash
-   code --install-extension harness-connector-deepseek-0.4.1.vsix
+   code --install-extension harness-connector-deepseek-0.4.2.vsix
    ```
 
 3. **不用配置任何东西。** 默认的 `sessionMode: "auto"` 会先按 `credentials` 的方式连接：读取 `dsh web` 写在 `$DSH_HOME/.credentials.yaml` 里的浏览器会话签名密钥，自己签出同一个 `dsh-auth-…` cookie，**没有需要粘贴的 token**。如果端口上什么都没有，它就把 `dsh web` 起起来。
@@ -313,7 +311,7 @@ path"`、`@dir/`，可带 `:L<n>` / `:L<n>-L<m>` 后缀；从 `@` 补全列表�
 一个独立的 Node 脚本用真实客户端代码驱动一个**假**的 harness（假实现照 `0.2.1-alpha.2` 的服务端那一半写死）—— 不需要 `dsh web`：
 
 ```bash
-npm run protocol-test    # 602 项断言：双流传输拆分（$events 白名单 vs
+npm run protocol-test    # 605 项断言：双流传输拆分（$events 白名单 vs
                          # session/follow）、线缆协商（点分/斜杠、cookie 门禁、
                          # 事件套接字）、认证、cookie 派生、{args} payload、
                          # 审批与提问两条瀑布（Allow/Deny 的确切信封、cancel 撤卡、
@@ -402,9 +400,9 @@ npm run build            # esbuild → dist/extension.js
 npm run watch            # 变更时自动重建
 npm run typecheck
 npm run check-versions   # 每一个版本展示面都必须和 package.json 一致
-npm run protocol-test    # 针对假 harness 的 602 项协议断言
+npm run protocol-test    # 针对假 harness 的 605 项协议断言
 npm run protocol-probe   # 报告真实 dsh web 暴露了什么
-npm run package          # → harness-connector-deepseek-0.4.1.vsix
+npm run package          # → harness-connector-deepseek-0.4.2.vsix
 ```
 
 在 VS Code 中按 `F5` 启动带有该扩展的扩展开发宿主。
@@ -505,7 +503,7 @@ host 不是 `127.0.0.1`、`localhost` 或 `::1`，扩展就会拒绝，而且是
 
 | 场景 | 状态 | 含义 |
 | --- | --- | --- |
-| **本地窗口** | ✅ **已实测** | 受支持的组合，也是本机唯一端到端跑过的组合：对 `127.0.0.1:3080` 上一个活 Host 跑通 **42/42** 条集成断言，外加 602 条协议断言和 96 条端到端断言。 |
+| **本地窗口** | ✅ **已实测** | 受支持的组合，也是本机唯一端到端跑过的组合：对 `127.0.0.1:3080` 上一个活 Host 跑通 **42/42** 条集成断言，外加 605 条协议断言和 96 条端到端断言。 |
 | **Remote-SSH** | ⚠️ **未实测**——本机没有 SSH 服务（`localhost:22` 拒绝连接） | 当 Harness 跑在**远端机器上**时可用。扩展声明了 `extensionKind: "workspace"`，所以在远程窗口里它的扩展宿主就运行在远端：读远端的 `$DSH_HOME`、枚举远端的监听表、连远端的回环。你笔记本上的 Harness 从那里连不到——也不该连得到，因为它要改的工作区并不是你打开的这个。 |
 | **WSL** | ⚠️ **未实测**——`wsl.exe` 在本沙箱的程序黑名单上，根本起不来 | 形状和 Remote-SSH 一样：在发行版里跑 `dsh web`。VS Code 把 WSL 当作一个普通远程交给扩展，所以不需要任何 WSL 专属处理。 |
 | **开发容器** | ⚠️ **未实测**——本机没有装 `docker` | 形状还是一样：在容器里跑 `dsh web`。注意被读的是容器自己的 `$DSH_HOME/.credentials.yaml`，不是宿主机的。 |

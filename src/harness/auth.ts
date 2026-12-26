@@ -33,6 +33,21 @@
  * printed is a fragile detour. {@link BrowserSessionAuth.adoptLaunchUrl} is kept
  * because it is the contract of record (and is still exercised by the protocol
  * tests), but no command exposes it any more.
+ *
+ * Two credential shapes are accepted by current hosts (verified against
+ * `@deepseek-ai/dsh@0.2.3-alpha.3`):
+ *
+ *   • **v1 browser cookie** — `v1.<payload>.<hmac>`, minted locally or exchanged
+ *     at `/?token=…`. Shared owner Peer, survives Host restarts. Still served by
+ *     both old and new hosts, so it stays the default.
+ *   • **v2 API-peer cookie** — `v2.<payload>.<hmac>`, issued by
+ *     `GET /connect?token=…&interactions=answer`. It identifies an independent
+ *     API Peer whose lifetime is owned by the mux socket; a stale v2 cookie is
+ *     normal after a disconnect and must be reissued, not reported as a rotated
+ *     signing secret.
+ *
+ * {@link BrowserSessionAuth.tryConnectApiSession} is the automatic fallback:
+ * v1 first, v2 only when the host refuses v1 and we still hold a launch token.
  */
 
 import { createHash, createHmac } from 'node:crypto'
@@ -61,6 +76,11 @@ export interface StoredSession {
   value: string
   /** Epoch milliseconds. */
   expiresAt: number
+  /**
+   * Credential shape. Absent means `v1`, so sessions saved by earlier builds
+   * keep working. `v2` cookies name a Peer that dies with its mux socket.
+   */
+  kind?: 'v1' | 'v2'
 }
 
 /** Where the cookie is kept between sessions (VS Code SecretStorage in practice). */
@@ -127,6 +147,13 @@ export class BrowserSessionAuth {
    * holding that token anyway — a new one prints a new URL.
    */
   private adoptedLaunchUrl: string | undefined
+  /**
+   * Process token from the last launch URL we were handed, kept in memory only.
+   * A v2 API-peer cookie cannot be minted offline: `/connect` needs the token,
+   * and it changes on every `dsh web` start. Keeping it lets a v1 refusal fall
+   * back to v2 without asking the user to paste the same line twice.
+   */
+  private launchToken: string | undefined
 
   constructor(private readonly opts: BrowserSessionAuthOptions) {}
 
@@ -167,8 +194,11 @@ export class BrowserSessionAuth {
   describeGap(): string {
     const s = this.session
     if (this.rejected && s !== undefined) {
-      return `the running harness rejected the stored cookie for ${s.authority} — `
-        + 'its signing secret ($DSH_HOME/.credentials.yaml) was almost certainly regenerated'
+      return s.kind === 'v2'
+        ? `the harness rejected the API-peer session for ${s.authority} — its mux socket has closed; `
+          + 'reconnecting with the launch token issues a fresh one'
+        : `the running harness rejected the stored cookie for ${s.authority} — `
+          + 'its signing secret ($DSH_HOME/.credentials.yaml) was almost certainly regenerated'
     }
     if (s === undefined) return 'no browser session yet'
     if (s.authority !== authorityOf(this.opts.host, this.opts.port)) {
@@ -231,6 +261,7 @@ export class BrowserSessionAuth {
       name: cookieNameForAuthority(authority),
       value,
       expiresAt,
+      kind: 'v1',
     }
     this.mintedLocally = true
     this.selfMintGap = undefined
@@ -247,8 +278,69 @@ export class BrowserSessionAuth {
   noteRejected(): void {
     if (!this.rejected) {
       this.rejected = true
-      this.opts.log('auth: harness rejected a cookie we thought was valid — signing secret likely rotated')
+      this.opts.log(this.session?.kind === 'v2'
+        ? 'auth: harness rejected the API-peer cookie — its mux socket likely closed; a new /connect is needed'
+        : 'auth: harness rejected a cookie we thought was valid — signing secret likely rotated')
     }
+  }
+
+  /** Which credential shape is currently stored. `v1` covers older saved sessions. */
+  sessionKind(): 'v1' | 'v2' {
+    return this.session?.kind ?? 'v1'
+  }
+
+  /** Whether we can issue an API-peer cookie without asking the user again. */
+  hasLaunchToken(): boolean {
+    return this.launchToken !== undefined && this.launchToken !== ''
+  }
+
+  /**
+   * Issue the **v2 API-peer cookie** from a launch token.
+   *
+   * Newer hosts (verified on 0.2.3-alpha.3) still accept the v1 browser cookie
+   * on `/api/*`, but some deployments gate automation behind an independent
+   * Peer. `GET /connect?token=…&interactions=answer` answers `302` with a
+   * signed `v2.<payload>.<hmac>` cookie; the mux socket we open with that cookie
+   * then owns the Peer. Unlike v1, the cookie is not useful after that socket
+   * closes — callers retry this exchange on the next connect instead of
+   * reporting a rotated secret.
+   *
+   * @returns whether a usable API-peer cookie is now in place.
+   */
+  async tryConnectApiSession(): Promise<boolean> {
+    const token = this.launchToken
+    if (token === undefined || token === '') return false
+    const authority = authorityOf(this.opts.host, this.opts.port)
+    let res
+    try {
+      res = await httpRequest({
+        host: this.opts.host,
+        port: this.opts.port,
+        method: 'GET',
+        path: `/connect?token=${encodeURIComponent(token)}&interactions=answer`,
+        timeoutMs: 5_000,
+      })
+    } catch (e) {
+      this.opts.log(`auth: /connect failed — ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    }
+    if (res.status !== 302) {
+      this.opts.log(`auth: /connect returned HTTP ${String(res.status)}; keeping the current cookie`)
+      return false
+    }
+    const raw = firstHeader(res.headers, 'set-cookie')
+    const parsed = raw === undefined ? undefined : parseSetCookie(raw)
+    if (parsed === undefined) {
+      this.opts.log('auth: /connect returned no usable Set-Cookie')
+      return false
+    }
+    const expiresAt = parsed.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000
+    this.session = { authority, name: parsed.name, value: parsed.value, expiresAt, kind: 'v2' }
+    this.mintedLocally = false
+    this.rejected = false
+    await this.opts.store.save(JSON.stringify(this.session))
+    this.opts.log('auth: acquired a v2 API-peer cookie from /connect')
+    return true
   }
 
   async clear(): Promise<void> {
@@ -279,6 +371,8 @@ export class BrowserSessionAuth {
         'The launch URL carries no token=… parameter. Copy the whole `dsh web: …` line the CLI printed.',
       )
     }
+    // Kept for the API-peer fallback. Never persisted: a restart mints a new one.
+    this.launchToken = token
     const host = url.hostname
     const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)
     const authority = authorityOf(url.hostname, port)
@@ -344,6 +438,7 @@ export class BrowserSessionAuth {
       name: parsed.name,
       value: parsed.value,
       expiresAt: parsed.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
+      kind: 'v1',
     }
     this.rejected = false
     this.adoptedLaunchUrl = url.href
@@ -472,4 +567,5 @@ function isStoredSession(value: unknown): value is StoredSession {
     && typeof s['name'] === 'string'
     && typeof s['value'] === 'string'
     && typeof s['expiresAt'] === 'number'
+    && (s['kind'] === undefined || s['kind'] === 'v1' || s['kind'] === 'v2')
 }

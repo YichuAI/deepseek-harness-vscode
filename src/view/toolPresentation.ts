@@ -33,6 +33,9 @@ export function presentTool(tool: Extract<ConversationItem, { kind: 'tool' }>): 
     case 'edit':
     case 'edit_file':
       return t('Edit', str(a.path) ?? str(a.file) ?? name)
+    case 'apply_patch':
+      // 0.3.0 patch edits carry no top-level path — the target is inside input.
+      return { title: 'Apply patch' }
     case 'grep':
     case 'search':
     case 'search_code':

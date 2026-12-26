@@ -110,6 +110,12 @@ export interface UiState {
   commands?: CommandDescriptor[]
   /** Queued messages (rc.2 `inbox.next-turn` projection) for the active session. */
   queue?: QueueItemView[]
+  /**
+   * Host-side permission preset for the active session (`read-only`,
+   * `workspace-write`, …), folded from `session/list`'s `permissions`
+   * projection. undefined means the host did not publish one.
+   */
+  permissionPreset?: string
   /** Session token/usage totals (folded events + host projections). */
   sessionUsage?: SessionUsageState
   /** F6: session search panel state. */

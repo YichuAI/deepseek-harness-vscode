@@ -62,7 +62,7 @@ import { httpOrigin, isLoopbackHost, nonLoopbackRefusal } from './endpoint.ts'
 import { httpRequest } from './http.ts'
 import { waterfallSession } from './waterfall.ts'
 import {
-  defaultWireProfile, isMissingMethodError, isShapeRejection, negotiateWire, wireEndpoint, type WireProfile,
+  defaultWireProfile, isMissingMethodError, isShapeRejection, methodAliases, negotiateWire, wireEndpoint, type WireProfile,
 } from './wire.ts'
 import {
   type ApprovalDecision,
@@ -247,8 +247,10 @@ export class HarnessClient implements Disposable {
   private readonly approvalListeners = new Set<ApprovalFrameListener>()
   private readonly stateListeners = new Set<(s: ConnectionState) => void>()
   private readonly muxStatusListeners = new Set<(s: MuxStatus) => void>()
-  /** Index of the `{args}` inner spelling that worked, per canonical method. */
+  /** Index of the `{args}` inner spelling that worked, per wire method. */
   private readonly argShapes = new Map<string, number>()
+  /** Wire spelling that worked, per canonical method (alias resolution). */
+  private readonly methodNames = new Map<string, string>()
   /** Resolved when the `ready` frame arrives (host identity). */
   private readyResolved = false
   private readyResolver: (() => void) | undefined
@@ -323,12 +325,21 @@ export class HarnessClient implements Disposable {
 
       // Never assume the wire shape — discover it. Endpoint style, cookie gating
       // and the event-socket path have all drifted between releases.
-      const negotiation = await negotiateWire({
+      const negotiate = () => negotiateWire({
         host: this.opts.host,
         port: this.opts.port,
         cookie: () => this.opts.auth.cookieHeader(),
         log: this.opts.log,
       })
+      let negotiation = await negotiate()
+      // Two credential shapes exist: the v1 browser cookie (which we can mint
+      // locally) and the v2 API-peer cookie issued by `/connect`. v1 is tried
+      // first because it survives Host restarts; only a refusal and a launch
+      // token in hand justify spending that token on the Peer-bound shape.
+      if (negotiation.kind === 'auth-required' && await this.opts.auth.tryConnectApiSession()) {
+        this.opts.log('auth: v1 was refused; retrying the wire with a v2 API-peer cookie')
+        negotiation = await negotiate()
+      }
       if (negotiation.kind === 'auth-required') throw this.authRequired()
       if (negotiation.kind === 'unreachable') throw new Error(negotiation.message)
       this.profile = negotiation.profile
@@ -587,9 +598,11 @@ export class HarnessClient implements Disposable {
     return this.profile?.capabilities ?? {}
   }
 
-  /** Whether `canonicalMethod` was discovered to exist on the running host. */
+  /** Whether `canonicalMethod` (or any of its wire aliases) exists on this host. */
   supports(canonicalMethod: string): boolean {
-    return this.profile?.capabilities[canonicalMethod] === true
+    const caps = this.profile?.capabilities
+    if (caps === undefined) return false
+    return methodAliases(canonicalMethod).some(name => caps[name] === true)
   }
 
   /**
@@ -639,7 +652,8 @@ export class HarnessClient implements Disposable {
   }
 
   /**
-   * Fetch the model catalog (rc.2 `session/modelCatalog` — takes no args).
+   * Fetch the model catalog. Wire spelling is resolved by the alias table in
+   * wire.ts (0.2.3+ `models/catalog`, older hosts `session/modelCatalog`).
    * Groups models per provider and carries each model's reasoning-effort ladder.
    */
   modelCatalog(): Promise<ModelCatalog> {
@@ -1062,29 +1076,44 @@ export class HarnessClient implements Disposable {
     // rc.2 REQUIRES the cookie. If we have no cookie and the host is gated, fail fast.
     if (cookie === undefined && (this.profile?.auth ?? 'cookie') === 'cookie') throw this.authRequired()
 
-    const candidates = innerCandidates(method, req)
-    const all = candidates.map((c, i) => ({ c, i }))
-    const remembered = this.argShapes.get(method)
-    // The shape that worked last time goes FIRST. It used to go last, which made
-    // every call after the first retry two known-wrong shapes against the live
-    // host before landing on the right one — three round trips per prompt, and a
-    // wire shape that wandered between calls depending on which permissive
-    // attempt a host happened to accept.
-    const order = remembered === undefined
-      ? all
-      : [all[remembered]!, ...all.filter(x => x.i !== remembered)]
-
+    // Renamed methods are a normal part of dsh's evolution: the same capability
+    // appears under a new `ns/method` while older hosts keep the original. Walk
+    // the canonical name and every alias, so one alias table in wire.ts serves
+    // all call sites, capability gates and probes. Remember which spelling won
+    // so later calls skip the 404 round trip.
     let last: unknown
-    for (const { c, i } of order) {
-      try {
-        const value = await this.postEnvelope<V>(method, c, cookie)
-        this.argShapes.set(method, i)
-        return value
-      } catch (e) {
-        if (e instanceof HarnessRpcError && isShapeRejection(e.code)) { last = e; continue }
-        throw e
+    let sawUnsupported = false
+    const preferred = this.methodNames.get(method)
+    const spellings = preferred === undefined
+      ? methodAliases(method)
+      : [preferred, ...methodAliases(method).filter(m => m !== preferred)]
+    for (const wireMethod of spellings) {
+      const candidates = innerCandidates(wireMethod, req)
+      const all = candidates.map((c, i) => ({ c, i }))
+      const remembered = this.argShapes.get(wireMethod)
+      // The shape that worked last time goes FIRST. It used to go last, which made
+      // every call after the first retry two known-wrong shapes against the live
+      // host before landing on the right one — three round trips per prompt, and a
+      // wire shape that wandered between calls depending on which permissive
+      // attempt a host happened to accept.
+      const order = remembered === undefined
+        ? all
+        : [all[remembered]!, ...all.filter(x => x.i !== remembered)]
+
+      for (const { c, i } of order) {
+        try {
+          const value = await this.postEnvelope<V>(wireMethod, c, cookie)
+          this.argShapes.set(wireMethod, i)
+          this.methodNames.set(method, wireMethod)
+          return value
+        } catch (e) {
+          if (e instanceof HarnessUnsupportedError) { sawUnsupported = true; break }
+          if (e instanceof HarnessRpcError && isShapeRejection(e.code)) { last = e; continue }
+          throw e
+        }
       }
     }
+    if (sawUnsupported) throw new HarnessUnsupportedError(method, this.ep(method))
     throw last instanceof Error
       ? last
       : new Error(`${method}: the host accepted none of the known argument shapes.`)

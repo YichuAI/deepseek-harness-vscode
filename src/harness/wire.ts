@@ -97,6 +97,31 @@ export const CONTROL_METHODS = [
 export type ControlMethod = (typeof CONTROL_METHODS)[number]
 
 /**
+ * Version drift for control methods: canonical name → older/newer wire names.
+ *
+ * A host may publish the same capability under a different `ns/method` as it
+ * evolves (`session/modelCatalog` → `models/catalog` in 0.2.3). Callers always
+ * use the canonical name; the client tries the whole alias chain on a missing
+ * method, and capability probing records any hit under the canonical key. Add a
+ * renamed method here once and every call site, gate and probe follows.
+ */
+export const METHOD_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  // Newest first: when a host happens to serve both, prefer the spelling newer
+  // dsh builds actually use. The canonical key is only the stable gate name.
+  'session/modelCatalog': ['models/catalog', 'session/modelCatalog'],
+}
+
+/**
+ * Wire spellings to try, newest first. The canonical name is always included
+ * (last) so an older host that never heard of the alias still works.
+ */
+export function methodAliases(canonical: string): readonly string[] {
+  const aliases = METHOD_ALIASES[canonical]
+  if (aliases === undefined) return [canonical]
+  return aliases.includes(canonical) ? aliases : [...aliases, canonical]
+}
+
+/**
  * Business error codes meaning "I do not serve that method".
  *
  * A 404 answers this at the HTTP level, and that is how the live host answers a
@@ -369,20 +394,26 @@ export async function probeCapabilities(
   log: (m: string) => void,
 ): Promise<Record<string, boolean>> {
   const found: Record<string, boolean> = {}
-  await Promise.all(CONTROL_METHODS.map(async (method) => {
-    const endpoint = wireEndpoint(style, method)
-    const outcome = await postRpc(opts, `/api/${endpoint}`, endpoint, { request: {} })
-    if (outcome === undefined) return
-    if (outcome.status === 404) return // route does not exist
-    if (outcome.status !== 200) return
-    const parsed = parseOutcome(outcome.body)
-    if (parsed === undefined) return
-    if (!parsed.ok) {
-      if (parsed.code !== undefined && isMissingMethodError(parsed.code)) return
-      if (parsed.code !== undefined && isAuthError(parsed.code)) return
+  await Promise.all(CONTROL_METHODS.map(async (canonical) => {
+    // Probe every spelling of a renamed method; a hit on any alias proves the
+    // capability and is recorded under the canonical key so gates (supports())
+    // keep asking one stable name.
+    for (const method of methodAliases(canonical)) {
+      const endpoint = wireEndpoint(style, method)
+      const outcome = await postRpc(opts, `/api/${endpoint}`, endpoint, { request: {} })
+      if (outcome === undefined) continue
+      if (outcome.status === 404) continue // route does not exist
+      if (outcome.status !== 200) continue
+      const parsed = parseOutcome(outcome.body)
+      if (parsed === undefined) continue
+      if (!parsed.ok) {
+        if (parsed.code !== undefined && isMissingMethodError(parsed.code)) continue
+        if (parsed.code !== undefined && isAuthError(parsed.code)) continue
+      }
+      // ok:true OR a shape/other error => the endpoint exists.
+      found[canonical] = true
+      return
     }
-    // ok:true OR a shape/other error => the endpoint exists.
-    found[method] = true
   }))
   const present = Object.keys(found)
   log(`wire: control surface ${String(present.length)}/${String(CONTROL_METHODS.length)} available`

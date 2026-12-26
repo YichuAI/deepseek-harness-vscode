@@ -1138,7 +1138,7 @@ media/
 ├── markdown-it.umd.min.js    # bundled for VSIX (114 KB)
 └── walkthrough/              # Getting Started pages, one per step (markdown)
 scripts/
-├── protocol-test.ts          # fake-harness protocol test, 602 assertions (no dsh web)
+├── protocol-test.ts          # fake-harness protocol test, 605 assertions (no dsh web)
 ├── protocol-probe.ts         # asks a live `dsh web` what it actually serves
 ├── check-versions.ts         # every version surface must agree with package.json
 ├── integration-test.ts       # closed-loop test against real dsh

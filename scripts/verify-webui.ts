@@ -26,21 +26,35 @@
  */
 
 import * as http from 'node:http'
+import * as net from 'node:net'
 import type { IncomingMessage } from 'node:http'
 import { BrowserSessionAuth } from '../src/harness/auth.ts'
 
 const HOST = process.env['DSH_HOST'] ?? '127.0.0.1'
 const PORT = Number(process.env['DSH_PORT'] ?? 3080)
+/**
+ * Optional: simulate a Remote-SSH forward on a different local port.
+ * The proxy pipes raw TCP so the Host sees the client's `Host` header, exactly
+ * as VS Code's port forwarding and `ssh -L` do.
+ */
+const FORWARDED_PORT = process.env['DSH_FORWARDED_PORT'] === undefined
+  ? undefined
+  : Number(process.env['DSH_FORWARDED_PORT'])
+/**
+ * Optional: the `dsh web: http://…/?token=…` line (or bare token) printed by the
+ * running Host. Exercises the authorization-code handshake against a real Host.
+ */
+const LAUNCH_INPUT = process.env['DSH_LAUNCH_URL']
 
 interface GetResult {
   status: number
   body: string
 }
 
-function get(path: string, cookie?: string): Promise<GetResult> {
+function get(path: string, cookie?: string, port = PORT): Promise<GetResult> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: HOST, port: PORT, path, method: 'GET', headers: cookie ? { cookie } : {} },
+      { host: HOST, port, path, method: 'GET', headers: cookie ? { cookie } : {} },
       (res: IncomingMessage) => {
         let body = ''
         res.on('data', (c: Buffer) => { body += c.toString('utf8') })
@@ -92,6 +106,63 @@ async function main(): Promise<void> {
     process.exit(1)
   }
   console.log(`  ✓ cookie        GET / → ${withCookie.status}   (Web UI reachable)`)
+
+  // 4) Optional Remote-SSH simulation: a forwarded port that differs from the
+  //    Host's port. The proxy preserves the `Host` header, so the cookie has to
+  //    be named and signed for the forwarded authority.
+  if (FORWARDED_PORT !== undefined && Number.isInteger(FORWARDED_PORT) && FORWARDED_PORT > 0) {
+    const proxy = net.createServer((client) => {
+      const upstream = net.connect({ host: HOST, port: PORT }, () => {
+        client.pipe(upstream)
+        upstream.pipe(client)
+      })
+      upstream.on('error', () => { client.destroy() })
+      client.on('error', () => { upstream.destroy() })
+    })
+    await new Promise<void>((resolve, reject) => {
+      proxy.once('error', reject)
+      proxy.listen(FORWARDED_PORT, '127.0.0.1', () => { resolve() })
+    })
+    try {
+      const authority = `127.0.0.1:${String(FORWARDED_PORT)}`
+      const bare = await get('/', undefined, FORWARDED_PORT)
+      if (bare.status !== 401) {
+        throw new Error(`expected 401 on forwarded port, got ${bare.status}`)
+      }
+      const reminted = await auth.cookieForAuthority(authority)
+      if (reminted === undefined) {
+        throw new Error('could not re-mint a cookie for the forwarded authority')
+      }
+      const forwarded = await get('/', reminted, FORWARDED_PORT)
+      if (forwarded.status !== 200) {
+        throw new Error(`re-minted cookie rejected on forwarded port (status ${forwarded.status})`)
+      }
+      console.log(`  ✓ remote forward  ${authority} → ${forwarded.status}  (cookie re-minted for forwarded authority)`)
+    } finally {
+      proxy.close()
+    }
+  }
+
+  // 5) Optional authorization-code handshake against the real Host.
+  if (LAUNCH_INPUT !== undefined && LAUNCH_INPUT !== '') {
+    const codeAuth = new BrowserSessionAuth({
+      host: HOST, port: PORT, allowLocalMint: false,
+      store: { load: async () => undefined, save: async () => {} },
+      log: () => {},
+    })
+    await codeAuth.init()
+    const kind = await codeAuth.authorizeWithCode(LAUNCH_INPUT)
+    const codeCookie = codeAuth.cookieHeader()
+    if (kind === undefined || codeCookie === undefined) {
+      throw new Error('authorization-code exchange produced no usable cookie')
+    }
+    const withCode = await get('/', codeCookie)
+    if (withCode.status !== 200) {
+      throw new Error(`authorization-code cookie rejected (status ${withCode.status})`)
+    }
+    console.log(`  ✓ auth code      ${kind} exchange → ${withCode.status}   (Web UI reachable)`)
+  }
+
   console.log('\nOpen Web UI end-to-end verification PASSED.')
 }
 

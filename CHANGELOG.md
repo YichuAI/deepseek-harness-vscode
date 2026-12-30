@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),  
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] — 2026-12-30
+
+Tagline: **Every dsh version is supported, and remote access now handshakes automatically with authorization codes.**
+Tagline (ZH): **明确支持所有 dsh 版本；远程访问自动握手，并兼容授权码机制。**
+
+### Added
+
+- **All dsh versions, one client (the headline feature).** Connect-time negotiation covers endpoint style (`slash` / `dot`), auth gate (`none` / cookie), event socket (`/api/remote.mux` / `/api/events.mux`), method aliases (`session/modelCatalog` → `models/catalog`), argument shapes and `meta.diffs`-based file reviews. `0.1.x` unauthenticated hosts, `0.2.x` cookie hosts and `0.3.x` hosts with `models/catalog` and `apply_patch` all run from the same VSIX. README and package metadata state this explicitly.
+- **Remote access automatic handshake.** In a Remote-SSH / WSL / dev-container window the Web UI URL and its one-shot cookie bridge resolve through `vscode.env.asExternalUri`; when VS Code picks a different local port, a permitted mode re-mints the cookie for the forwarded authority so the browser is not left at a 401. Otherwise the exact `ssh -L` command is copied to the clipboard.
+- **Authorization-code compatibility.** `Use Launch URL or Authorization Code` accepts a full `dsh web: …/?token=…` line or a bare token, tries `/?token=` (v1 browser cookie) then `/connect?token=…&interactions=answer` (v2 API-peer cookie), and keeps the code in memory so a reconnect re-handshakes automatically.
+
+### Verification
+
+- Protocol assertions **625 → 644**: authorization-code parsing, v1/v2 exchange, replay on reconnect, and remote handshake planning.
+- `tsc --noEmit` clean; e2e chains passed; version gate **52** passed.
+- Live `dsh 0.3.0-rc.x` under Node 24.24.0: control surface **13/13**; forwarded-port cookie bridge verified with `npm run verify-webui` (`DSH_FORWARDED_PORT`).
+
 ## [0.4.2] — 2026-12-26
 
 Tagline: **dsh 0.3.0 no longer needs a new plugin to work, and the sidebar now shows whether this session can write to disk.**

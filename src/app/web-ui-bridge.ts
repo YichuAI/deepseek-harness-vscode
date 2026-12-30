@@ -22,6 +22,7 @@
 
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { authorityFor, type ExternalTarget } from './remote-forward.ts'
 
 export interface CookieBridgeInput {
   /** The authority the browser should end up on, as configured. */
@@ -31,11 +32,31 @@ export interface CookieBridgeInput {
   cookie: string
   /** `vscode.env.openExternal`, injected so this stays testable. */
   openExternal: (url: string) => PromiseLike<unknown>
+  /**
+   * The client-visible address of this Host, from `vscode.env.asExternalUri`.
+   * Absent in a local window, where the browser and the Host share loopback.
+   * In a Remote-SSH window the redirect must land on this address, and its
+   * authority must match the one the cookie was minted for.
+   */
+  externalTarget?: ExternalTarget
+  /**
+   * Resolve a remote loopback listener to its client-visible address.
+   * `vscode.env.asExternalUri` in a Remote window; absent locally.
+   */
+  resolveExternal?: (url: string) => PromiseLike<string>
+  /**
+   * Mint a fresh cookie for a different authority on the same Host.
+   * Used when an automatic forward picks a local port different from the
+   * remote port: the Host names its cookie after the authority it sees, so
+   * re-minting for that authority keeps the bridge working without an `ssh -L`.
+   * Absent in modes that forbid reading the local signing secret.
+   */
+  cookieForAuthority?: (authority: string) => PromiseLike<string | undefined>
   log?: (message: string) => void
   timeoutMs?: number
 }
 
-export type CookieBridgeResult = 'opened' | 'failed'
+export type CookieBridgeResult = 'opened' | 'failed' | 'authority-mismatch'
 
 /** Where to listen, given the authority the user configured. */
 export function listenHostFor(host: string): string {
@@ -68,7 +89,26 @@ export function targetUrl(host: string, port: number): string {
  * page, which this cannot observe.
  */
 export async function openWebUiWithCookie(input: CookieBridgeInput): Promise<CookieBridgeResult> {
-  const parts = splitCookie(input.cookie)
+  // Cookie names are derived from the authority the browser sends in `Host`.
+  // VS Code's automatic port forward may pick a different local port; when it
+  // does, re-mint for the forwarded authority (same Host, same signing secret)
+  // if the mode permits it. Otherwise stop before setting a cookie that would
+  // only get the browser a 401.
+  let cookie = input.cookie
+  if (
+    input.externalTarget !== undefined
+    && input.externalTarget.authority !== authorityFor(input.host, input.port)
+  ) {
+    const reminted = await input.cookieForAuthority?.(input.externalTarget.authority)
+    if (reminted === undefined || reminted === null) {
+      input.log?.('openWebUI: forwarded authority differs from the cookie authority')
+      return 'authority-mismatch'
+    }
+    cookie = reminted
+    input.log?.(`openWebUI: re-minted cookie for forwarded authority ${input.externalTarget.authority}`)
+  }
+
+  const parts = splitCookie(cookie)
   if (parts === undefined) {
     input.log?.('openWebUI: the stored credential is not a cookie pair; cannot bridge it')
     return 'failed'
@@ -76,7 +116,7 @@ export async function openWebUiWithCookie(input: CookieBridgeInput): Promise<Coo
 
   const nonce = randomBytes(16).toString('hex')
   const path = `/${nonce}`
-  const target = targetUrl(input.host, input.port)
+  const target = input.externalTarget?.url ?? targetUrl(input.host, input.port)
   const lifetime = input.timeoutMs ?? 20_000
 
   const server = createServer((req, res) => {
@@ -119,8 +159,13 @@ export async function openWebUiWithCookie(input: CookieBridgeInput): Promise<Coo
   const timer = setTimeout(() => { server.close() }, lifetime)
   timer.unref()
 
-  const opener = `http://${listenHostFor(input.host)}:${String(port)}${path}`
+  const localOpener = `http://${listenHostFor(input.host)}:${String(port)}${path}`
   try {
+    // In a Remote window the listener lives on the remote loopback, so the
+    // browser needs the forwarded address of *this* listener, not the raw one.
+    const opener = input.resolveExternal === undefined
+      ? localOpener
+      : await input.resolveExternal(localOpener)
     await input.openExternal(opener)
     input.log?.(`openWebUI: cookie bridge opened ${target} via loopback:${String(port)}`)
     return 'opened'

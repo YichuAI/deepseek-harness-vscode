@@ -66,6 +66,8 @@ import { findHarnessWorkspace } from '../src/workspace/binding.ts'
 import { buildDiagnosticsReport, NPM_INSTALL_COMMAND, classifyConnectFailure, installGuidanceFor, redact } from '../src/app/diagnosis.ts'
 import { AUTO_SESSION_COMMAND, DEFAULT_SESSION_MODE, OPEN_WEB_UI_TEXT, SESSION_MODES, USE_LAUNCH_URL_COMMAND, parseSessionMode, planOpenWebUi, traitsOf, type SessionMode } from '../src/app/session-mode.ts'
 import { listenHostFor, openWebUiWithCookie, splitCookie, targetUrl } from '../src/app/web-ui-bridge.ts'
+import { authorityFor, parseExternalTarget, sshForwardCommand } from '../src/app/remote-forward.ts'
+import { REMOTE_HANDSHAKE_TEXT, parseAuthorizationInput, planRemoteHandshake } from '../src/app/remote-handshake.ts'
 import { computeSnapshotDelta, needsFullSnapshot, sentFrom } from '../src/view/snapshot-delta.ts'
 import {
   DEFAULT_LAUNCH_COMMAND, NPX_FALLBACK_COMMAND, desktopInstallCandidates, envWithAugmentedPath,
@@ -440,7 +442,7 @@ interface FakeMuxState {
 }
 
 /** One fake harness. `auth:'none'` = no cookie needed; `'cookie'` = gated host. */
-function makeHarness(auth: AuthMode, controls: Set<string>): {
+function makeHarness(auth: AuthMode, controls: Set<string>, opts?: { codeRoute?: boolean }): {
   secret: Buffer
   seen: {
     rpc: { endpoint: string; payload: Record<string, unknown>; inner: Record<string, unknown> }[]
@@ -491,7 +493,8 @@ function makeHarness(auth: AuthMode, controls: Set<string>): {
       if (part.slice(0, at).trim() !== name) continue
       const value = part.slice(at + 1).trim()
       const [version, body, signature] = value.split('.')
-      if (version !== 'v1' || body === undefined || signature === undefined) return false
+      if (body === undefined || signature === undefined) return false
+      if (version !== 'v1' && !(opts?.codeRoute === true && version === 'v2')) return false
       const expected = createHmac('sha256', secret).update(body).digest().toString('base64url')
       if (expected !== signature) return false
       const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { authority?: string }
@@ -629,8 +632,27 @@ function makeHarness(auth: AuthMode, controls: Set<string>): {
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const authority = req.headers.host ?? ''
 
+    // Authorization-code route on newer hosts: `/connect?token=…&interactions=answer`
+    // issues a v2 API-peer cookie. With `codeRoute` enabled the legacy `/?token=`
+    // exchange is refused, so this proves the automatic v1 → v2 fallback.
+    if (url.pathname === '/connect' && auth === 'cookie' && opts?.codeRoute === true) {
+      const token = url.searchParams.get('token')
+      if (token !== LAUNCH_TOKEN || url.searchParams.get('interactions') !== 'answer') {
+        res.writeHead(401, { 'content-type': 'text/plain' }); res.end('rejected'); return
+      }
+      res.writeHead(302, {
+        location: '/',
+        'set-cookie': `${cookieName(authority)}=${mintCookie(authority).replace(/^v1\./u, 'v2.')}; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax`,
+      })
+      res.end()
+      return
+    }
+
     if (url.pathname === '/') {
       if (auth === 'cookie') {
+        if (opts?.codeRoute === true) {
+          res.writeHead(401, { 'content-type': 'text/plain' }); res.end('rejected'); return
+        }
         const token = url.searchParams.get('token')
         if (token !== null) {
           if (token !== LAUNCH_TOKEN) { res.writeHead(401, { 'content-type': 'text/plain' }); res.end('rejected'); return }
@@ -1701,6 +1723,21 @@ async function main(): Promise<void> {
       await autoAuth.tryMintLocalSession()
       eq('the local secret mints a usable cookie', autoAuth.cookieHeader()?.split('=')[0], cookieNameForAuthority(authority))
       eq('the mint is reported as local-credential', autoAuth.sessionOrigin(), 'local-credential')
+      // Remote-SSH forward on a different local port: the Host sees the
+      // forwarded authority, so the cookie has to be named and signed for it.
+      const reminted = await autoAuth.cookieForAuthority('127.0.0.1:53124')
+      eq('a forwarded authority re-mints the cookie name',
+        reminted?.split('=')[0], cookieNameForAuthority('127.0.0.1:53124'))
+      eq('...and signs the payload for that exact authority',
+        JSON.parse(Buffer.from((reminted ?? 'v1..').split('.')[1] ?? '', 'base64url').toString('utf8')).authority,
+        '127.0.0.1:53124')
+      const noMintAuth = new BrowserSessionAuth({
+        host: '127.0.0.1', port: gatedPort,
+        store: { load: async () => autoStore, save: async () => {} },
+        log: () => {}, allowLocalMint: false,
+      })
+      eq('a mode that forbids local minting cannot re-mint for a forwarded port',
+        await noMintAuth.cookieForAuthority('127.0.0.1:53124'), undefined)
       const autoClient = new HarnessClient({ host: '127.0.0.1', port: gatedPort, auth: autoAuth, log: () => {} })
       await autoClient.connect()
       check('connect succeeds with a locally minted cookie', autoClient.getState().kind === 'connected')
@@ -1773,6 +1810,74 @@ async function main(): Promise<void> {
 
     if (previousHome === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previousHome
+
+    // E9. Authorization-code input shapes: a launch line, a bare code, and a
+    //      `?token=` fragment all reduce to one exchange, while foreign and
+    //      malformed inputs are refused before touching the network.
+    const fallback = { host: '127.0.0.1', port: gatedPort }
+    eq('a full launch line parses into code + origin',
+      parseAuthorizationInput(`dsh web: http://127.0.0.1:${String(gatedPort)}/?token=${LAUNCH_TOKEN}`, fallback),
+      { host: '127.0.0.1', port: gatedPort, token: LAUNCH_TOKEN, fromUrl: true, launchUrl: `http://127.0.0.1:${String(gatedPort)}/?token=${LAUNCH_TOKEN}` })
+    eq('a bare authorization code uses the configured target',
+      parseAuthorizationInput(LAUNCH_TOKEN, fallback),
+      { ...fallback, token: LAUNCH_TOKEN, fromUrl: false, launchUrl: undefined })
+    eq('a token= fragment is accepted too',
+      parseAuthorizationInput(`?token=${LAUNCH_TOKEN}`, fallback)?.token, LAUNCH_TOKEN)
+    eq('a foreign authority is never adopted',
+      parseAuthorizationInput(`http://10.0.0.5:3080/?token=${LAUNCH_TOKEN}`, fallback), undefined)
+    eq('free text is not mistaken for a code',
+      parseAuthorizationInput('hello world', fallback), undefined)
+
+    // E10. A bare code exchanges for a v1 cookie, and the in-memory code lets a
+    //      reconnect handshake automatically without a second paste.
+    let codeStore: string | undefined
+    const codeAuth = new BrowserSessionAuth({
+      host: '127.0.0.1', port: gatedPort,
+      store: { load: async () => codeStore, save: async (v) => { codeStore = v } },
+      log: () => {},
+    })
+    await codeAuth.init()
+    eq('a bare code negotiates the v1 route', await codeAuth.authorizeWithCode(LAUNCH_TOKEN), 'v1')
+    check('the code is kept for automatic re-handshake', codeAuth.authorizationCode() === LAUNCH_TOKEN)
+    check('the resulting cookie is ready', codeAuth.isReady())
+    eq('a wrong code is refused', await codeAuth.authorizeWithCode('z'.repeat(43)), undefined)
+
+    const replayAuth = new BrowserSessionAuth({
+      host: '127.0.0.1', port: gatedPort,
+      store: { load: async () => rotatedStore, save: async (v) => { codeStore = v } },
+      log: () => {},
+    })
+    await replayAuth.init()
+    check('a stored rotated-secret cookie looks usable before the connect', replayAuth.isReady())
+    await replayAuth.authorizeWithCode(LAUNCH_TOKEN)
+    const replayClient = new HarnessClient({ host: '127.0.0.1', port: gatedPort, auth: replayAuth, log: () => {} })
+    await replayClient.connect()
+    check('the client reconnects against a Host that rejected the stored cookie',
+      replayClient.getState().kind === 'connected')
+    replayClient.dispose()
+
+    // E11. Newer hosts serve the authorization-code route `/connect?token=…`
+    //      instead of the legacy `/?token=` exchange. The same bare code must
+    //      fall through to v2 on its own.
+    const codeHost = makeHarness('cookie', PRESENT_CONTROLS, { codeRoute: true })
+    const codePort = await codeHost.start()
+    let peerStore: string | undefined
+    const peerAuth = new BrowserSessionAuth({
+      host: '127.0.0.1', port: codePort,
+      store: { load: async () => peerStore, save: async (v) => { peerStore = v } },
+      log: () => {},
+    })
+    await peerAuth.init()
+    eq('the same code negotiates the v2 route when /?token= is refused',
+      await peerAuth.authorizeWithCode(LAUNCH_TOKEN), 'v2')
+    check('the v2 API-peer cookie carries the v2 prefix', peerAuth.cookieHeader()?.includes('=v2.') === true)
+    const peerClient = new HarnessClient({ host: '127.0.0.1', port: codePort, auth: peerAuth, log: () => {} })
+    await peerClient.connect()
+    check('connect succeeds with the authorization-code peer cookie',
+      peerClient.getState().kind === 'connected')
+    peerClient.dispose()
+    await codeHost.stop()
+
     await gated.stop()
   }
 
@@ -3684,12 +3789,34 @@ async function main(): Promise<void> {
     eq('a Host that is not up still gets started',
       planOpenWebUi({ ...openInput, mode: 'auto', connected: false }),
       { kind: 'start-managed' })
-    eq('the remote check still wins over the bridge',
+    // Remote-SSH: a reachable Host with a cookie it accepts is NOT a static
+    // refusal — `asExternalUri` forwards the remote loopback and the bridge
+    // installs the cookie through that tunnel. Only the cases with no live
+    // authenticated Host fall through to the `ssh -L` explanation.
+    eq('a connected remote window also bridges the cookie',
       planOpenWebUi({ ...openInput, mode: 'auto', connected: true, remoteName: 'ssh-remote' }),
+      { kind: 'open-with-cookie' })
+    eq('a remote window with a pasted launch URL still opens it',
+      planOpenWebUi({ ...openInput, mode: 'auto', connected: true, remoteName: 'ssh-remote', adoptedUrl: 'http://127.0.0.1:3081/?token=b' }),
+      { kind: 'open', url: 'http://127.0.0.1:3081/?token=b' })
+    eq('a remote window with no cookie still explains the tunnel',
+      planOpenWebUi({ ...openInput, mode: 'auto', connected: true, authenticated: false, remoteName: 'ssh-remote' }),
       { kind: 'explain-remote', reason: 'startsHost' })
     eq('a URL we hold still wins over the bridge',
       planOpenWebUi({ ...openInput, connected: true, adoptedUrl: 'http://127.0.0.1:3081/?token=b' }),
       { kind: 'open', url: 'http://127.0.0.1:3081/?token=b' })
+
+    // The forwarded authority and the exact ssh -L command, as plain values.
+    eq('authority is host:port for IPv4', authorityFor('127.0.0.1', 3080), '127.0.0.1:3080')
+    eq('authority brackets an IPv6 literal', authorityFor('::1', 3080), '[::1]:3080')
+    eq('the ssh -L command forwards the same local and remote port',
+      sshForwardCommand('127.0.0.1', 3080), 'ssh -L 3080:127.0.0.1:3080 <ssh-host>')
+    eq('...and brackets IPv6 on the remote side',
+      sshForwardCommand('::1', 3080, 'devbox'), 'ssh -L 3080:[::1]:3080 devbox')
+    eq('a forwarded URI parses into the authority the browser sends',
+      parseExternalTarget('http://127.0.0.1:53124/'),
+      { url: 'http://127.0.0.1:53124/', authority: '127.0.0.1:53124', port: 53124 })
+    eq('a non-http URI is not a valid external target', parseExternalTarget('vscode-remote://ssh-remote/tmp'), undefined)
 
     // The bridge itself. Cookies are scoped by host and not by port, which is
     // the whole reason a listener on another loopback port can install one for
@@ -3730,6 +3857,72 @@ async function main(): Promise<void> {
       sawCookie, 'dsh-auth-probe=v1.test; Path=/; HttpOnly; SameSite=Lax')
     eq('...and landing on the configured Host', sawLocation, 'http://127.0.0.1:3080/')
 
+    // Remote cookie bridge: the listener sits on the remote loopback, so both
+    // its opener and its redirect target go through asExternalUri. The cookie
+    // only works when the forwarded authority is identical to the minted one.
+    let remoteOpener = ''
+    let remoteRedirect = ''
+    const remoteBridge = await openWebUiWithCookie({
+      host: '127.0.0.1',
+      port: 3080,
+      cookie: 'dsh-auth-probe=v1.test',
+      externalTarget: parseExternalTarget('http://127.0.0.1:3080/'),
+      resolveExternal: async (url) => {
+        remoteOpener = url
+        return 'http://127.0.0.1:41234/bridge'
+      },
+      timeoutMs: 5000,
+      openExternal: async (opener) => {
+        eq('the remote bridge opens the forwarded listener', opener, 'http://127.0.0.1:41234/bridge')
+        await new Promise<void>((resolve) => {
+          const req = http.get(remoteOpener, (res) => {
+            remoteRedirect = String(res.headers['location'] ?? '')
+            res.resume()
+            res.on('end', () => { resolve() })
+          })
+          req.on('error', () => { resolve() })
+        })
+        return true
+      },
+    })
+    eq('the remote bridge succeeds on the same authority', remoteBridge, 'opened')
+    eq('...and redirects to the client-visible target', remoteRedirect, 'http://127.0.0.1:3080/')
+
+    let mismatchOpened = false
+    const mismatchBridge = await openWebUiWithCookie({
+      host: '127.0.0.1',
+      port: 3080,
+      cookie: 'dsh-auth-probe=v1.test',
+      externalTarget: parseExternalTarget('http://127.0.0.1:53124/'),
+      openExternal: async () => { mismatchOpened = true; return true },
+    })
+    eq('a different forwarded port refuses to bridge the cookie', mismatchBridge, 'authority-mismatch')
+    eq('...without opening a browser that would only show 401', mismatchOpened, false)
+
+    let remintCookie = ''
+    const remintBridge = await openWebUiWithCookie({
+      host: '127.0.0.1',
+      port: 3080,
+      cookie: 'dsh-auth-probe=v1.test',
+      externalTarget: parseExternalTarget('http://127.0.0.1:53124/'),
+      cookieForAuthority: async (authority) => `dsh-auth-forwarded=${authority}`,
+      timeoutMs: 5000,
+      openExternal: async (opener) => {
+        await new Promise<void>((resolve) => {
+          const req = http.get(opener, (res) => {
+            remintCookie = String(res.headers['set-cookie'] ?? '')
+            res.resume()
+            res.on('end', () => { resolve() })
+          })
+          req.on('error', () => { resolve() })
+        })
+        return true
+      },
+    })
+    eq('...or re-mints for the forwarded authority when the mode allows it', remintBridge, 'opened')
+    eq('...and sets that re-minted cookie', remintCookie,
+      'dsh-auth-forwarded=127.0.0.1:53124; Path=/; HttpOnly; SameSite=Lax')
+
     // The copy is the part the user actually reads, and the wording is what made
     // the old command look broken: it described the constraint perfectly and
     // never mentioned that anything could lift it.
@@ -3745,22 +3938,56 @@ async function main(): Promise<void> {
       /paste/.test(OPEN_WEB_UI_TEXT.askLaunchUrl.message('127.0.0.1:3081'))
       && /dsh web/.test(OPEN_WEB_UI_TEXT.askLaunchUrl.message('127.0.0.1:3081'))
       && OPEN_WEB_UI_TEXT.askLaunchUrl.message('127.0.0.1:3081').includes('127.0.0.1:3081'))
-    check('the remote wording names the machine the Host would land on',
-      /the remote/.test(OPEN_WEB_UI_TEXT.explainRemote.minted)
-      && /the remote/.test(OPEN_WEB_UI_TEXT.explainRemote.startsHost('managed')))
+    check('the remote wording names the remote Host and gives the exact ssh -L command',
+      OPEN_WEB_UI_TEXT.explainRemote.minted('127.0.0.1', 3080)
+        .includes('ssh -L 3080:127.0.0.1:3080')
+      && OPEN_WEB_UI_TEXT.explainRemote.startsHost('managed', '127.0.0.1', 3080)
+        .includes('ssh -L 3080:127.0.0.1:3080')
+      && OPEN_WEB_UI_TEXT.explainRemote.minted('127.0.0.1', 3080).includes('127.0.0.1:3080'))
+    check('...and offers to copy that command instead of telling them to run dsh web locally',
+      OPEN_WEB_UI_TEXT.explainRemote.action === 'Copy ssh -L command'
+      && !/run `dsh web` on the machine/.test(OPEN_WEB_UI_TEXT.explainRemote.minted('127.0.0.1', 3080))
+      && !/run `dsh web` on the machine/.test(OPEN_WEB_UI_TEXT.explainRemote.startsHost('managed', '127.0.0.1', 3080)))
     // Two modes can start a Host, so the sentence quotes the configured one.
     // Saying "managed" to somebody who set "auto" is the same class of mistake as
     // telling a `paste` window to switch to `managed` — it sends them to a
     // setting that is not the one they are on.
     check('...and quotes whichever starting mode is actually configured',
-      OPEN_WEB_UI_TEXT.explainRemote.startsHost('auto').includes('"auto"')
-      && OPEN_WEB_UI_TEXT.explainRemote.startsHost('managed').includes('"managed"'))
+      OPEN_WEB_UI_TEXT.explainRemote.startsHost('auto', '127.0.0.1', 3080).includes('"auto"')
+      && OPEN_WEB_UI_TEXT.explainRemote.startsHost('managed', '127.0.0.1', 3080).includes('"managed"'))
+    check('a forwarded port mismatch explains the authority and gives the fix',
+      OPEN_WEB_UI_TEXT.cookieAuthorityMismatch('127.0.0.1', 3080, '127.0.0.1:53124')
+        .includes('127.0.0.1:53124')
+      && OPEN_WEB_UI_TEXT.cookieAuthorityMismatch('127.0.0.1', 3080, '127.0.0.1:53124')
+        .includes('ssh -L 3080:127.0.0.1:3080'))
     check('an already-running Host is reported as adopted, not as a failed launch',
       /already answering/.test(OPEN_WEB_UI_TEXT.alreadyRunning('127.0.0.1:3081'))
       && OPEN_WEB_UI_TEXT.alreadyRunning('127.0.0.1:3081').includes('127.0.0.1:3081'))
     check('a launch that failed quotes the controller rather than guessing',
       OPEN_WEB_UI_TEXT.startFailed('127.0.0.1:3081', 'dsh is not on PATH')
         .includes('dsh is not on PATH'))
+    // Remote access automatic handshake: a token-bearing URL wins, then a
+    // usable cookie, then an in-memory authorization code, then the prompt.
+    const handshakeBase = {
+      remoteName: 'ssh-remote', launchUrl: undefined,
+      authorizationCode: undefined, authenticated: false,
+    }
+    eq('a launch URL is forwarded straight to the browser',
+      planRemoteHandshake({ ...handshakeBase, launchUrl: 'http://127.0.0.1:3080/?token=abc' }),
+      { kind: 'open-forwarded-url', url: 'http://127.0.0.1:3080/?token=abc' })
+    eq('a usable cookie bridges into the browser jar',
+      planRemoteHandshake({ ...handshakeBase, authenticated: true }),
+      { kind: 'bridge-cookie' })
+    eq('an in-memory authorization code exchanges automatically',
+      planRemoteHandshake({ ...handshakeBase, authorizationCode: LAUNCH_TOKEN }),
+      { kind: 'exchange-code', token: LAUNCH_TOKEN })
+    eq('with nothing usable the remote handshake asks for either credential shape',
+      planRemoteHandshake(handshakeBase), { kind: 'ask-code' })
+    check('the ask names both the launch line and a bare code',
+      /launch URL or authorization code/i.test(REMOTE_HANDSHAKE_TEXT.askCode('127.0.0.1:3080'))
+      && /token/.test(REMOTE_HANDSHAKE_TEXT.askCode('127.0.0.1:3080'))
+      && REMOTE_HANDSHAKE_TEXT.askCode('127.0.0.1:3080').includes('127.0.0.1:3080')
+      && /code/i.test(REMOTE_HANDSHAKE_TEXT.action))
 
     // Upstream ships a desktop build for Windows and Apple Silicon, and nothing
     // for Linux or Intel Macs. Getting this wrong sends somebody to a download

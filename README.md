@@ -5,14 +5,14 @@
 <h1 align="center">DeepSeek Harness Connector for VS Code</h1>
 
 <p align="center">
-  <strong>Same Harness. Same Workspace. Same Session.</strong><br>
+  <strong>Every dsh version. Same Harness. Same Workspace. Same Session.</strong><br>
   Your agent keeps running wherever it already is. This puts a native VS Code client in front of it:
   attach to the Harness on this machine, read the session the browser is reading, answer its
   approvals, and review every edit in VS Code's own diff.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/dsh-0.2.1--rc.2-2f6feb?style=flat-square" alt="dsh 0.2.1-rc.2">
+  <img src="https://img.shields.io/badge/dsh-all%20versions-2f6feb?style=flat-square" alt="dsh: all versions">
   <img src="https://img.shields.io/badge/setup-attach--only-1a7f37?style=flat-square" alt="setup: attach-only">
   <img src="https://img.shields.io/badge/ui-no%20webview-8250df?style=flat-square" alt="ui: no webview">
   <img src="https://img.shields.io/badge/VS%20Code-%E2%89%A5%201.85-007ACC?style=flat-square" alt="VS Code 1.85 or later">
@@ -53,14 +53,16 @@
 | | |
 | --- | --- |
 | **What it is** | A client for a `dsh web` you already have running. It attaches to that Harness and continues *its* workspaces and sessions inside VS Code. |
+| **Version coverage** | **All dsh versions.** Endpoint style, auth gate, event socket, method names, argument shapes and file-tool shapes are discovered at connect time — nothing is pinned to a release. |
 | **What it is not** | An agent, a model provider, or a replacement for either. None of the orchestration is reimplemented here — it stays in the Harness. |
-| **What it needs** | VS Code ≥ 1.85, and a Harness on the **same machine** as the window. That is the one hard constraint; see [Remote development](#remote-development). |
+| **What it needs** | VS Code ≥ 1.85, and a Harness on the **same machine as the extension host** (your machine locally, the remote in Remote-SSH / WSL / dev containers). See [Remote development](#remote-development). |
 | **Install** | `code --install-extension lucasliang.harness-connector-deepseek` |
 
-**Jump to:** [What it does](#what-it-does) · [What's new](#whats-new-in-v041) · [Quick start](#quick-start) · [Configuration](#configuration) · [Commands](#commands) · [Remote development](#remote-development) · [Limitations](#limitations) · [Development](#development) · [Design](#design-dsh-owns-the-write-the-plugin-observes-and-tells)
+**Jump to:** [What it does](#what-it-does) · [What's new](#whats-new-in-v043) · [Quick start](#quick-start) · [Configuration](#configuration) · [Commands](#commands) · [Remote development](#remote-development) · [Limitations](#limitations) · [Development](#development) · [Design](#design-dsh-owns-the-write-the-plugin-observes-and-tells)
 
 ## What it does
 
+- **Works with every dsh version — that is the point.** Connect-time negotiation discovers the wire shape (`/api/ns/method` vs `/api/ns.method`), authentication (`none` vs cookie), event socket (`/api/remote.mux` vs `/api/events.mux`), method aliases (`session/modelCatalog` → `models/catalog`), argument shapes and `meta.diffs`-based file reviews. Old and new hosts, including `0.3.x`, work from the same VSIX with no version switch. Remote access handshakes automatically via local credentials or an authorization code (v1 `/?token=` and v2 `/connect?token=`).
 - **Continues the session you already have.** Workspaces and sessions are read from the running Host. Refresh that session in a browser and you see exactly what VS Code sent.
 - **Answers approvals and agent questions — for the conversation you are looking at.** Both waterfalls are settled by this plugin, so a run is never blocked on a browser tab you have closed. The Host forwards every session's waterfalls down one socket, so a card is drawn only when the frame names *your* session; a question raised in a browser tab on another session is not rendered here, and switching to that session brings it back.
 - **Reports what each turn changed, and can undo it — one hunk at a time.** Fed by the Host's own turn record, so it covers a file a shell command edited, not only what a file tool reported. Each hunk has its own undo; the file-level undo reverts whatever is left. Both check the file's current bytes first and refuse rather than overwriting you.
@@ -96,33 +98,34 @@ VS Code reads the workspaces and sessions the browser already has, and continues
 
 *Top left: the same session at the same moment in two clients — nothing imported, mirrored or forked. Top right: "Diff" is VS Code's own diff editor, not a webview imitation — the left side is the text the plugin captured before the change. Bottom left: the conversation lives in the sidebar, tool rows and changed-files card included. Bottom right: the browser side, untouched.*
 
-## What's new in v0.4.2
+## What's new in v0.4.3
 
-**dsh 0.3.0 works without a new plugin, and the sidebar tells you whether this session can write to disk.**
+**Every dsh version is supported, and remote access now handshakes automatically with authorization codes.**
 
-The Host's RPC names and file tools keep moving. Instead of chasing each rename, the client now resolves methods through an alias chain and builds file reviews from the shape of `meta.diffs` — so `models/catalog` and `apply_patch` work alongside their older spellings, and the next rename needs one table entry rather than a release. On the UI side, an `access ▾` bar shows the Host's real permission preset in colour, so `read-only` and `workspace-write` are no longer a guess.
+Compatibility is no longer a list of release numbers: the client negotiates the wire shape on every connect, resolves renamed methods through an alias table, and recognises file tools by the shape of `meta.diffs`. The same VSIX drives `0.1.x` hosts without auth, `0.2.x` cookie hosts and `0.3.x` hosts with `models/catalog` and `apply_patch`. For Remote-SSH, WSL and dev containers, the browser is reached through `asExternalUri` forwarding, and the handshake accepts a launch URL **or** a bare authorization code — exchanging v1 `/?token=` first and falling back to v2 `/connect?token=&interactions=answer` — with automatic replay on reconnect.
 
 | | |
 | --- | --- |
-| **Automatic version-drift tolerance** | One canonical key per capability, aliases tried newest-first, winner remembered per Host; reviews gated on `meta.diffs` rather than a tool-name whitelist. Verified against live `dsh 0.3.0-rc.1` under Node 24. |
-| **Execution access in the sidebar** | `access ▾` reflects `permissions.currentValue`, posts `controlPreset` on change, colours `read-only` green and writable modes amber, and resets to `host default` when the projection clears. |
+| **All dsh versions, one client** | Endpoint style, auth gate, mux path, method aliases, argument shapes and review shapes are discovered at connect time; no version pinning, no per-release build. |
+| **Remote access auto-handshake** | `asExternalUri` forwarding for the Web UI and its one-shot cookie bridge; re-mints the cookie for a forwarded authority when local signing is permitted. |
+| **Authorization-code compatible** | Paste a full `dsh web: …/?token=…` line or just the code; v1 and v2 exchange routes are tried in order, and the code is kept in memory to re-handshake after a Host restart. |
 
 Verification:
 
 | Gate | Result |
 | --- | --- |
-| Protocol assertions | **605 assertions** — 602 in v0.4.1 |
+| Protocol assertions | **644 assertions** — 625 before this release |
 | End-to-end chains | **96** across 3 of 5 chains |
-| Live Host (`0.3.0-rc.1`, Node 24.24.0) | control surface **13/13**, integration **15/16** (one isolated-home `MISSING_CREDENTIAL`) |
+| Live Host (`0.3.0-rc.x`, Node 24.24.0) | control surface **13/13**, forwarded-port cookie bridge verified |
 | Version gate | **52** checks |
 
-The release before this one — v0.4.1 — put model and thinking-depth selection into the editor and added `npm run verify-webui`. Its notes, and every earlier release's, are in [CHANGELOG.md](./CHANGELOG.md).
+Earlier releases — v0.4.2's automatic version-drift tolerance and access bar, v0.4.1's model selection — are in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Requirements
 
 - VS Code ≥ 1.85
-- A local `dsh web` (default port `3080`), either already running or started for you by the default `sessionMode: "auto"`.
-- The Harness must be on **the same machine as the VS Code window**. That is the one hard constraint; [Remote development](#remote-development) covers what it means for Remote-SSH, WSL and containers.
+- Any `dsh web` version (default port `3080`), either already running or started for you by the default `sessionMode: "auto"`. Version differences are negotiated at connect time.
+- The Harness must be on the **same machine as the extension host** — your machine in a local window, the remote in Remote-SSH, WSL or dev containers. See [Remote development](#remote-development).
 
 ## Quick start
 
@@ -156,7 +159,7 @@ The release before this one — v0.4.1 — put model and thinking-depth selectio
    Or install the VSIX from [GitHub Releases](https://github.com/YichuAI/deepseek-harness-vscode/releases):
 
    ```bash
-   code --install-extension harness-connector-deepseek-0.4.2.vsix
+   code --install-extension harness-connector-deepseek-0.4.3.vsix
    ```
 
 3. Nothing to configure. The default `sessionMode: "auto"` first does what
@@ -272,7 +275,7 @@ explains it, and carries the actions that used to live only in the command palet
 - `DeepSeek Harness: Connect` / `Reconnect` / `Disconnect` — **Reconnect** (also the ⟳ button in the panel header, and the always-visible button in the status row) drops whatever is live and negotiates a fresh session
 - `DeepSeek Harness: Diagnostics` — one document with the runtime version, this extension's version, connection state, which capabilities the Host actually serves, and the last error. Offers a **Copy redacted report** action; nothing credential-bearing is included
 - `DeepSeek Harness: Clear Session Token` — drop the stored cookie and reconnect (a fresh one is minted under `credentials`, or a fresh Host is started under `managed`; use it before switching `dsh web` instances)
-- `DeepSeek Harness: Use Launch URL` — paste the `dsh web: http://…` line a Host printed and adopt its session. The `paste` route, usable in any mode
+- `DeepSeek Harness: Use Launch URL or Authorization Code` — paste the `dsh web: http://…/?token=…` line a Host printed, or just its bare token/code; the plugin exchanges it for a v1 or v2 browser session and connects. Usable in any mode, and the automatic remote handshake
 - `DeepSeek Harness: Switch to Auto and Connect` — what the status row's repair button runs: persist `sessionMode: "auto"` and force a reconnect, which is the one-click answer to "nothing is listening" under `credentials`
 - `DeepSeek Harness: New Session` (in the active workspace)
 - `DeepSeek Harness: Refresh Sessions`
@@ -285,7 +288,7 @@ explains it, and carries the actions that used to live only in the command palet
 - `DeepSeek Harness: Archive Session` — archive it out of the active workspace list
 - `DeepSeek Harness: Attach File to Session` — stage local images/files for the next prompt (images ride `session/prompt` as inline parts; other files upload to `POST /api/session/uploadFileBinary` and are referenced by receipt) — also available via the 📎 button and by pasting or dropping into the composer
 - `DeepSeek Harness: Install Host` — install the `dsh` CLI **in the extension host**, which on a remote connection is the remote machine. Confirms first and names that machine; runs `npm i -g @deepseek-ai/dsh`; never elevates, so a system-owned `npm` prefix reports its own `EACCES` instead of escalating
-- `DeepSeek Harness: Open Web UI` — opens the token-bearing launch URL in your browser. Whichever route left the extension holding a URL — managed launch, or a launch URL you pasted — it uses it; `credentials` mode has no token to add and says so
+- `DeepSeek Harness: Open Web UI` — opens the token-bearing launch URL in your browser, or bridges the stored cookie into it. In a Remote window the URL and the one-shot bridge go through `asExternalUri` port forwarding, with automatic authorization-code handshake when needed
 - `DeepSeek Harness: Show Logs` (the `DeepSeek Harness` output channel)
 
 The same six controls also live in the sidebar's **Controls** panel, which
@@ -340,7 +343,7 @@ that implements the `0.2.1-alpha.2` server half exactly — so no `dsh web` is
 needed:
 
 ```bash
-npm run protocol-test    # 605 assertions: the two-stream transport split
+npm run protocol-test    # 644 assertions: the two-stream transport split
                          # ($events allowlist vs session/follow), wire negotiation
                          # (dot/slash, cookie gating, event socket), auth and cookie
                          # derivation, {args} payloads (wrapped vs bare), the approval
@@ -457,9 +460,9 @@ npm run build            # esbuild → dist/extension.js
 npm run watch            # rebuild on change
 npm run typecheck
 npm run check-versions   # every version surface must agree with package.json
-npm run protocol-test    # 605 protocol assertions against a fake harness
+npm run protocol-test    # 644 protocol assertions against a fake harness
 npm run protocol-probe   # report what your real dsh web exposes
-npm run package          # → harness-connector-deepseek-0.4.2.vsix
+npm run package          # → harness-connector-deepseek-0.4.3.vsix
 ```
 
 Press `F5` in VS Code to launch an Extension Development Host with the extension loaded.
@@ -545,7 +548,8 @@ What is ruled out is as much a part of the design as what is included:
 - **The three ways to get a session each end somewhere different.** `credentials` opens a
   file that also holds API keys; `managed` spawns a process it owns and stops it; `paste`
   touches neither. The panel says which one is in play rather than presenting them as
-  equivalent, and `Open Web UI` can only add a token in the two routes that exchanged one.
+  equivalent; `Open Web UI` uses the launch URL where one was exchanged, and bridges the
+  cookie into the browser otherwise.
 - **A state push is expensive, so there are as few of them as there are changes.**
   The webview used to answer an accepted push by tearing down `#messages` and
   rebuilding every item, so anything that published had to have something to
@@ -558,12 +562,15 @@ What is ruled out is as much a part of the design as what is included:
 
 ## Remote development
 
-**The Harness and the VS Code window have to be on the same machine.** That is not a
+**The Harness and the extension host have to be on the same machine.** That is not a
 preference and not a setting: the extension refuses any host that is not `127.0.0.1`,
 `localhost` or `::1`, and it refuses before opening a socket, in a module whose whole
 job is that decision (`src/harness/endpoint.ts`). The refusal is deliberate. DSH writes
 to disk and re-reads it on the next step, so a Harness editing one machine's files while
 you look at another machine's workspace is not a degraded setup — it is a different one.
+In a Remote-SSH, WSL or dev-container window the extension host *is* the remote, so
+"same machine" means the remote — and VS Code's own port forwarding brings the browser
+on your laptop to that loopback automatically.
 
 There are **two** independent fences, and both would have to move:
 
@@ -581,8 +588,8 @@ That leaves four arrangements, and the honest state of each:
 
 | Scenario | State | What it means |
 | --- | --- | --- |
-| **Local window** | ✅ **Measured** | The supported arrangement and the only one exercised here: **42/42** integration assertions against a live Host on `127.0.0.1:3080`, on top of the 605 protocol and 96 end-to-end assertions. |
-| **Remote-SSH** | ⚠️ **Not measured** — this machine has no SSH server (`localhost:22` refuses) | Works when the Harness runs **on the remote host**. The extension declares `extensionKind: "workspace"`, so in a remote window its extension host runs on the remote machine: it reads that machine's `$DSH_HOME`, probes that machine's listener table, and talks to that machine's loopback. A Harness on your laptop is unreachable from there — and should be, since the workspace it would edit is not the one you have open. |
+| **Local window** | ✅ **Measured** | The supported arrangement and the only one exercised here: **42/42** integration assertions against a live Host on `127.0.0.1:3080`, on top of the 644 protocol and 96 end-to-end assertions. |
+| **Remote-SSH** | ⚠️ **No real SSH server here** — forwarding verified with a raw TCP relay on a different local port | Works when the Harness runs **on the remote host**. `extensionKind: "workspace"` puts the extension host on the remote: it reads that machine's `$DSH_HOME`, probes its listener table, talks to its loopback, and forwards the Web UI to the browser via `asExternalUri`. The handshake uses local credentials or an authorization code; a Harness on your laptop is unreachable from there — and should be, since the workspace it would edit is not the one you have open. |
 | **WSL** | ⚠️ **Not measured** — `wsl.exe` is on this sandbox's program blacklist, so it could not be launched at all | Same shape as Remote-SSH: run `dsh web` inside the distro. VS Code hands WSL over as an ordinary remote, so nothing WSL-specific is needed. |
 | **Dev container** | ⚠️ **Not measured** — `docker` is not installed here | Same shape again: run `dsh web` inside the container. The container's own `$DSH_HOME/.credentials.yaml` is what gets read, not the host's. |
 
@@ -591,6 +598,15 @@ sandbox refuses to launch `wsl.exe` at all, `docker` is not installed, and there
 SSH server to connect to. What *was* measured is the part that decides all four rows —
 the fence and the binding — and it is identical in every scenario. The rows differ only
 in which machine the extension host and the Harness land on together.
+
+### Remote access automatic handshake
+
+Opening the Web UI from a remote window used to end in a static "run `dsh web` on your laptop"
+message. It now resolves the client-visible address through `vscode.env.asExternalUri`:
+
+- **Launch URL** (`?token=…`) is forwarded directly — the token is checked in the query, so any forwarded port works.
+- **Stored or minted cookie** is handed to the browser through a one-shot loopback redirect whose target is the forwarded address. If VS Code picked a different local port, the cookie is re-minted for the forwarded authority when local signing is permitted; otherwise the exact `ssh -L <port>:127.0.0.1:<port> <ssh-host>` command is copied to the clipboard.
+- **Authorization code** (a full `dsh web: …/?token=…` line or a bare token) is exchanged through `/?token=` first and `/connect?token=…&interactions=answer` second, covering both v1 browser cookies and newer v2 API-peer cookies. The code is kept in memory so a reconnect re-handshakes automatically.
 
 ### Getting a `dsh` onto the remote
 
@@ -646,11 +662,11 @@ you know which side has to move.
 - **Images depend on the model.** Whether a model accepts images is not published in `session/modelCatalog`, so the plugin can only pass the host's verdict through: a non-vision model fails the prompt with `MODEL_DOES_NOT_SUPPORT_IMAGES`, and the panel tells you to switch models in Controls. Your staged attachments are kept for the retry.
 - **Staged files are process-bound.** An upload receipt is tied to the session *and* the running `dsh web` process, so a file staged across a host restart must be re-picked.
 - History loads the last ~50 messages; "load older" is a future feature.
-- **"Open Web UI" can only add a token the extension was given.** Two of the three session
-  routes leave it holding a launch URL, and it opens that. `credentials` mode does not: the
-  cookie is minted from the signing secret without any token exchange, so there is no token
-  to put in a URL — the command says so rather than opening a page that answers `401`. The
-  terminal running `dsh web` has the URL in that case.
+- **"Open Web UI" needs either a launch URL or a cookie the Host accepts.** Two of the three
+  routes leave it a launch URL; `credentials` mints a cookie without any token exchange, so
+  the command hands that cookie to the browser through a one-shot loopback redirect instead
+  of composing a URL that would answer `401`. Under Remote-SSH both go through `asExternalUri`
+  port forwarding, and there is no `ssh -L` to set up by hand.
 - Session deep-links in "Open Web UI" are intentionally not guessed — only the Harness home opens.
 - Unknown harness event types are ignored (the protocol is merge-extensible); they do not crash the client but also do not render.
 - **A revert writes the captured `before` text back — it does not use `git checkout`.** Before writing, it checks that the file on disk still matches the `after` it captured at review time, and that no editor has unsaved changes to it. If either has moved on, the revert is refused and the file is marked conflicted rather than overwritten. That guard is why the undo is safe to offer without asking, and why it can decline.

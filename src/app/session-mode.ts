@@ -46,6 +46,8 @@
  * VS Code host.
  */
 
+import { authorityFor, sshForwardCommand } from './remote-forward.ts'
+
 export type SessionMode = 'auto' | 'credentials' | 'managed' | 'paste'
 
 /** In the order they appear in the settings dropdown. */
@@ -182,8 +184,15 @@ export type OpenWebUiPlan =
  * remote window whose loopback is not the one the browser will use.
  *
  * Order matters. A URL we already hold beats one we would have to create; the
- * mode decides the remedy; and the remote check comes last, because it only
- * disqualifies the remedies that start something.
+ * mode decides the remedy; a live authenticated Host beats every remedy; and
+ * the remote check only disqualifies the branches that would start a Host on
+ * the remote without being able to reach it from the browser.
+ *
+ * The remote branch used to come before the bridge check, which turned a
+ * perfectly reachable remote Host into a static "run dsh web on your laptop"
+ * message. In a Remote-SSH window `vscode.env.asExternalUri` forwards the
+ * remote loopback to the client, so the bridge works there too — see
+ * `app/remote-forward.ts` for the one caveat (cookie authority must match).
  */
 export function planOpenWebUi(input: OpenWebUiInput): OpenWebUiPlan {
   if (input.launchedUrl !== undefined) return { kind: 'open', url: input.launchedUrl }
@@ -195,20 +204,22 @@ export function planOpenWebUi(input: OpenWebUiInput): OpenWebUiPlan {
   // avoid exactly those two things — so being asked for the URL *is* the route.
   if (traits.expectsPaste) return { kind: 'ask-launch-url' }
 
-  // Everything below would have to start a Host, and a Host started in a
-  // Remote-SSH window listens on the remote's loopback while the browser this
-  // command opens is on the laptop. A button that cannot work is worse than a
-  // sentence that says why.
-  if (input.remoteName !== undefined) {
-    return { kind: 'explain-remote', reason: traits.startsHost ? 'startsHost' : 'minted' }
-  }
-
   // A Host is up and we hold a cookie it accepts. That is strictly better than
   // starting a second Host: the browser can be given this cookie, and the URL we
   // would otherwise compose (`/?token=…`) does not exist for a Host we did not
   // start. Until v0.3.1 this case fell through to `start-managed`, which moved
   // the window onto a brand-new Host — same feature, wrong session.
+  // Under Remote-SSH the caller resolves both the bridge opener and the
+  // redirect target through `asExternalUri`, so this works on a remote Host too.
   if (input.connected && input.authenticated) return { kind: 'open-with-cookie' }
+
+  // Everything below either starts a Host on the remote or describes a minted
+  // cookie for one that is not reachable. A Host started here would listen on
+  // the remote's loopback while the browser is on the laptop, so give the exact
+  // `ssh -L` command that makes the two authorities identical instead.
+  if (input.remoteName !== undefined) {
+    return { kind: 'explain-remote', reason: traits.startsHost ? 'startsHost' : 'minted' }
+  }
 
   if (traits.startsHost) return { kind: 'start-managed' }
 
@@ -255,18 +266,30 @@ export const OPEN_WEB_UI_TEXT = {
   cookieBridgeFailed:
     'The browser could not be opened with this session. Run `dsh web` yourself and use "DeepSeek '
     + 'Harness: Use Launch URL" — that line carries a token a browser can use directly.',
+  /** VS Code picked a local port different from the remote port, so the cookie authority differs. */
+  cookieAuthorityMismatch: (host: string, port: number, externalAuthority: string): string =>
+    `VS Code forwarded the remote Host to ${externalAuthority}, but this session was minted for `
+    + `${authorityFor(host, port)} and the Host names its cookie after the authority it sees. `
+    + `Forward the exact same port instead: ${sshForwardCommand(host, port)} — run on your local machine.`,
   explainRemote: {
-    minted:
-      'This session was minted from $DSH_HOME/.credentials.yaml, which does no token exchange, so '
-      + 'there is no token for this command to add to a URL. Starting a Host here would start it on '
-      + 'the remote, whose loopback this browser cannot reach — run `dsh web` on the machine you are '
-      + 'sitting at and paste its URL with "DeepSeek Harness: Use Launch URL".',
+    /** The Host is already up on the remote; the browser just needs a tunnel. */
+    minted: (host: string, port: number): string => {
+      const authority = authorityFor(host, port)
+      return `The Harness Host is already running on the remote at ${authority}. Starting a Host `
+        + 'here would land on that same remote loopback, so no new process is needed — forward the '
+        + `port from your local machine with ${sshForwardCommand(host, port)} and open `
+        + `http://${authority}/. The cookie minted from $DSH_HOME/.credentials.yaml works there.`
+    },
     /** Names the mode, because two of them start a Host and the advice is the same for both. */
-    startsHost: (mode: SessionMode): string =>
-      `This window uses deepseekHarness.sessionMode "${mode}", so a Host would be started on the `
-      + 'remote — and the browser this command opens is on the machine in front of you, whose '
-      + 'loopback is not the remote\'s. Run `dsh web` on the machine you are sitting at and paste '
-      + 'its line with "DeepSeek Harness: Use Launch URL".',
+    startsHost: (mode: SessionMode, host: string, port: number): string => {
+      const authority = authorityFor(host, port)
+      return `This window uses deepseekHarness.sessionMode "${mode}", so a Host would be started on `
+        + `the remote at ${authority} — which the browser on your machine cannot reach directly. `
+        + `Forward the port with ${sshForwardCommand(host, port)} (run locally), or paste a `
+        + '\'dsh web\' launch URL with "DeepSeek Harness: Use Launch URL".'
+    },
+    action: 'Copy ssh -L command',
+    dismiss: 'Not now',
   },
   /** The mode switch landed, but an existing Host was adopted instead of started. */
   alreadyRunning: (target: string): string =>

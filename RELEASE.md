@@ -131,7 +131,7 @@ Manual checks:
       twin. This is a standing rule, not a per-release judgement call.
 - [ ] `CHANGELOG.md` and `ARCHITECTURE.md` still quote the **current** assertion
       count from `npm run protocol-test` (it has grown 50 → 64 → 98 → 83 → 156 →
-      178 → 180 → 190 → 211 → 231 → 243 → 268 → 295 → 312 → 342 → 381 → 461 → 493 → 504 → 512 → 523 → 533 → 576 → 602 → 605 as
+      178 → 180 → 190 → 211 → 231 → 243 → 268 → 295 → 312 → 342 → 381 → 461 → 493 → 504 → 512 → 523 → 533 → 576 → 602 → 605 → 625 → 644 as
       the rc.2 rewrite replaced the rc.6 fake harness, the waterfall/pending-panel
       groups landed, v0.2.2 added the session-mode vocabulary, the per-platform
       install routing and the launcher's pure functions, and v0.2.3 added the
@@ -202,7 +202,7 @@ Manual checks:
 unzip -l harness-connector-deepseek-<ver>.vsix
 ```
 
-Expected (v0.4.2 = 18 files, 403,192 bytes in a clean checkout, ~394 KB):
+Expected (v0.4.3 = 18 files, 407,897 bytes in a clean checkout, ~398 KB):
 
 ```
 [Content_Types].xml
@@ -576,6 +576,7 @@ Marketplace, the bytes in the Release asset and the sha256 printed in the log ar
   below belongs to one particular tree, and editing a shipped doc afterwards invalidates it.
   Re-measure; do not carry the old figure forward. Shipped bytes, as `gh release view --json
   assets` reports them — i.e. what a user actually downloads:
+  v0.4.3 = 407,897 (the same 18 files; all-dsh-versions claim + remote authorization-code handshake);
   `v0.4.2` = 403,192 (the same 18 files; dsh 0.3.0 alias-driven compatibility + the access bar);
   `v0.4.1` = 400,021 (the same 18 files; model-selection UI + the verify-webui script);
   `v0.4.0` = 401,427 (the same 18 files; +12 KB of shipped docs and code: the settings panel, the delta plumbing and the two new contract sections);

@@ -334,9 +334,14 @@ export class HarnessClient implements Disposable {
       let negotiation = await negotiate()
       // Two credential shapes exist: the v1 browser cookie (which we can mint
       // locally) and the v2 API-peer cookie issued by `/connect`. v1 is tried
-      // first because it survives Host restarts; only a refusal and a launch
-      // token in hand justify spending that token on the Peer-bound shape.
-      if (negotiation.kind === 'auth-required' && await this.opts.auth.tryConnectApiSession()) {
+      // first because it survives Host restarts; only a refusal and an
+      // authorization code in hand justify spending it on the Peer-bound shape.
+      // Replaying the code covers both /?token= and /connect automatically, so a
+      // Host restart or a rotated signing secret does not need a second paste.
+      if (negotiation.kind === 'auth-required' && await this.opts.auth.reauthorizeWithCode()) {
+        this.opts.log('auth: replayed the authorization code; retrying the wire')
+        negotiation = await negotiate()
+      } else if (negotiation.kind === 'auth-required' && await this.opts.auth.tryConnectApiSession()) {
         this.opts.log('auth: v1 was refused; retrying the wire with a v2 API-peer cookie')
         negotiation = await negotiate()
       }

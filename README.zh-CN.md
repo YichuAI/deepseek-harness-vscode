@@ -5,13 +5,13 @@
 <h1 align="center">DeepSeek Harness Connector for VS Code</h1>
 
 <p align="center">
-  <strong>同一个 Harness。同一个工作区。同一个会话。</strong><br>
+  <strong>兼容所有 dsh 版本。同一个 Harness。同一个工作区。同一个会话。</strong><br>
   你的 agent 继续在原来的地方跑。这个插件只是给它前面接上一个原生的 VS Code 客户端——连上本机这个
   Harness，读浏览器正在读的那个会话，应答它的审批，用 VS Code 自己的 diff 看每一处改动。
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/dsh-0.2.1--rc.2-2f6feb?style=flat-square" alt="dsh 0.2.1-rc.2">
+  <img src="https://img.shields.io/badge/dsh-all%20versions-2f6feb?style=flat-square" alt="dsh：全版本">
   <img src="https://img.shields.io/badge/setup-attach--only-1a7f37?style=flat-square" alt="只连接，不拉起进程">
   <img src="https://img.shields.io/badge/ui-no%20webview-8250df?style=flat-square" alt="界面无 webview">
   <img src="https://img.shields.io/badge/VS%20Code-%E2%89%A5%201.85-007ACC?style=flat-square" alt="VS Code 1.85 及以上">
@@ -52,14 +52,16 @@
 | | |
 | --- | --- |
 | **它是什么** | 一个连到「你已经在跑的那个 `dsh web`」的客户端。附着到那个 Harness，在 VS Code 里继续**它的**工作区和会话。 |
+| **版本覆盖** | **所有 dsh 版本。** 端点风格、认证方式、事件套接字、方法名、参数形状与文件工具形状全在连接时协商，不绑死某一个发行版。 |
 | **它不是什么** | 不是 Agent、不是模型提供方，也不是这两者的替代品。编排逻辑一点都没有被重新实现——它留在 Harness 里。 |
-| **它需要什么** | VS Code ≥ 1.85，以及一个与窗口在**同一台机器**上的 Harness。这是唯一的硬约束，见[《远程开发》](#远程开发)。 |
+| **它需要什么** | VS Code ≥ 1.85，以及一个与**扩展宿主在同一台机器**上的 Harness（本地窗口是你这台，Remote-SSH / WSL / 开发容器里是远端那台）。见[《远程开发》](#远程开发)。 |
 | **怎么装** | `code --install-extension lucasliang.harness-connector-deepseek` |
 
-**快捷跳转：**[它能做什么](#它能做什么) · [新特性](#v040-新特性) · [快速开始](#快速开始) · [配置](#配置) · [命令](#命令) · [远程开发](#远程开发) · [限制](#限制) · [开发](#开发) · [设计](#设计写盘归-dsh插件只观察与告知)
+**快捷跳转：**[它能做什么](#它能做什么) · [新特性](#v043-新特性) · [快速开始](#快速开始) · [配置](#配置) · [命令](#命令) · [远程开发](#远程开发) · [限制](#限制) · [开发](#开发) · [设计](#设计写盘归-dsh插件只观察与告知)
 
 ## 它能做什么
 
+- **所有 dsh 版本都能用——这是最核心的卖点。** 连接时自动协商线缆形状（`/api/ns/method` 还是 `/api/ns.method`）、认证门（无认证还是 cookie）、事件套接字（`/api/remote.mux` 还是 `/api/events.mux`）、方法别名（`session/modelCatalog` → `models/catalog`）、参数形状以及基于 `meta.diffs` 的文件 review。`0.1.x` 无认证 Host、`0.2.x` cookie Host、`0.3.x` 的 `models/catalog` + `apply_patch` 用同一个 VSIX 驱动，不需要切版本。远程访问通过本机凭据或授权码自动握手，同时兼容 v1 `/?token=` 与 v2 `/connect?token=`。
 - **接着你已经有的会话用。** 工作区与会话都从运行中的 Host 读来。在浏览器里刷新同一个会话，看到的就是 VS Code 刚发出去的内容。
 - **在 VS Code 里就能答审批与提问——只针对你正在看的这段对话。** 两条瀑布都由插件结算，你不必为了解开一次运行而一直开着浏览器标签。Host 把每个会话的瀑布都从同一根 socket 转下来，所以只有帧点名的**正是你的**那个会话时才画卡片；浏览器标签里另一个会话提出的问题不会渲染在这里，切到那个会话它就会回来。
 - **报告每个回合改了什么，并且能撤销——还能一个 hunk 一个 hunk 地撤。** 数据来自 Host 自己的回合记录——所以 shell 命令改掉的文件也包含在内，不只是文件工具报告过的那些。卡片里每个 hunk 各带一个撤销按钮，文件级按钮撤掉剩下的全部。两者都会先比对文件当前内容，对不上就拒绝，而不是覆盖你的改动。
@@ -95,33 +97,34 @@ VS Code 读取浏览器中已有的工作区和会话，并继续**同一个**�
 
 *左上：同一个会话、同一刻、两个客户端——没有导入，没有镜像，没有分叉。右上：「Diff」打开的是 VS Code 自己的 diff 编辑器，不是 webview 仿的，左边那一侧是插件在改动前抓到的文本。左下：对话就在侧边栏里，工具行和改动卡片都在。右下：浏览器那一侧，原样。*
 
-## v0.4.2 新特性
+## v0.4.3 新特性
 
-**dsh 0.3.0 不用换插件就能跑，侧边栏也能一眼看出当前会话能不能写盘。**
+**明确支持所有 dsh 版本；远程访问自动握手，并兼容授权码机制。**
 
-Host 的 RPC 名和文件工具一直在动。这版不再追着每个改名补白名单：方法走别名链解析，文件 review 以 `meta.diffs` 的形状为准——`models/catalog` 和 `apply_patch` 与旧拼写并存，下次改名只需改一行表，不必发一次版。界面上新增 `access ▾` 栏，按颜色显示 Host 的真实权限预设，`read-only` 和 `workspace-write` 不用再猜。
+兼容性不再靠一列版本号维系：每次连接都会协商线缆形状，改名的方法走别名表解析，文件工具按 `meta.diffs` 的形状识别。同一个 VSIX 既能驱动 `0.1.x` 无认证 Host、`0.2.x` cookie Host，也能驱动带 `models/catalog` 和 `apply_patch` 的 `0.3.x`。远程窗口下，浏览器走 `asExternalUri` 端口转发；握手接受启动 URL **或**裸授权码，依次尝试 v1 `/?token=` 与 v2 `/connect?token=&interactions=answer`，并在重连时自动重放。
 
 | | |
 | --- | --- |
-| **自动容纳版本漂移** | 每个能力一个 canonical key，别名按新名优先逐个尝试，并记住当前 Host 胜出的拼写；review 由 `meta.diffs` 触发，而非工具名白名单。已在实机 `dsh 0.3.0-rc.1`（Node 24）验证。 |
-| **侧边栏显示执行权限** | `access ▾` 反映 `permissions.currentValue`，改动时发 `controlPreset`；`read-only` 绿色、可写档位琥珀色；投影清空时回到 `host default`。 |
+| **全版本 dsh，一个客户端** | 端点风格、认证门、mux 路径、方法别名、参数形状与 review 形状均在连接时探测，不做版本钉死，也不按版本出包。 |
+| **远程访问自动握手** | Web UI 与一次性 cookie 桥都经过 `asExternalUri` 转发；VS Code 选了不同本地端口时，允许本地签名的模式会按转发 authority 重铸 cookie。 |
+| **兼容授权码机制** | 粘贴完整 `dsh web: …/?token=…` 行或单独 token；v1、v2 两条兑换路由自动依次尝试，授权码留在内存里供 Host 重启后自动再握手。 |
 
 门禁：
 
 | 关卡 | 结果 |
 | --- | --- |
-| 协议断言 | **605 项断言**——v0.4.1 时 602 |
+| 协议断言 | **644 项断言**——本版之前 625（含授权码解析、v1/v2 兑换、远程自动握手决策） |
 | 端到端链路 | **96** 条，覆盖五条里的三条 |
-| 实机 Host（`0.3.0-rc.1`，Node 24.24.0） | 控制面 **13/13**，集成 **15/16**（唯一失败是隔离目录缺 `DEEPSEEK_API_KEY`） |
+| 实机 Host（`0.3.0-rc.x`，Node 24.24.0） | 控制面 **13/13**，不同本地端口的 cookie 转发桥已验证 |
 | 版本门禁 | **52** 条 |
 
-上一个版本 v0.4.1 把模型和思考深度选择搬进了编辑器，并加了 `npm run verify-webui`。它的说明、以及更早每个版本的说明，都在 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)。
+更早的版本——v0.4.2 的自动版本漂移容忍与权限栏、v0.4.1 的模型选择——都在 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)。
 
 ## 环境要求
 
 - VS Code ≥ 1.85
-- 本地有一个 `dsh web`（默认端口 `3080`），要么已经在跑，要么由默认的 `sessionMode: "auto"` 替你启动。
-- Harness 必须与 VS Code 窗口在**同一台机器上**。这是唯一的硬约束；Remote-SSH、WSL 和容器分别意味着什么，见[《远程开发》](#远程开发)。
+- **任意版本**的 `dsh web`（默认端口 `3080`），要么已经在跑，要么由默认的 `sessionMode: "auto"` 替你启动；版本差异在连接时协商。
+- Harness 必须与**扩展宿主在同一台机器上**（本地窗口是你这台，Remote-SSH / WSL / 开发容器里是远端那台）。见[《远程开发》](#远程开发)。
 
 ## 快速开始
 
@@ -151,7 +154,7 @@ Host 的 RPC 名和文件工具一直在动。这版不再追着每个改名补�
    或从 [GitHub Releases](https://github.com/YichuAI/deepseek-harness-vscode/releases) 安装 VSIX：
 
    ```bash
-   code --install-extension harness-connector-deepseek-0.4.2.vsix
+   code --install-extension harness-connector-deepseek-0.4.3.vsix
    ```
 
 3. **不用配置任何东西。** 默认的 `sessionMode: "auto"` 会先按 `credentials` 的方式连接：读取 `dsh web` 写在 `$DSH_HOME/.credentials.yaml` 里的浏览器会话签名密钥，自己签出同一个 `dsh-auth-…` cookie，**没有需要粘贴的 token**。如果端口上什么都没有，它就把 `dsh web` 起起来。
@@ -190,7 +193,7 @@ Host**：在没有东西运行的机器上选这个模式，等于决定自己�
 不碰凭据文件，不需要粘贴。它启动的 Host 会在这扇窗口关闭时被停掉。
 
 **`paste`——你自己启，然后把 URL 交过来。** 跑 `dsh web`，复制那行
-`dsh web: http://…`，执行 **DeepSeek Harness: Use Launch URL**。不读磁盘，也不启动任何进程。
+`dsh web: http://…`，执行 **DeepSeek Harness: Use Launch URL or Authorization Code**。不读磁盘，也不启动任何进程。
 
 关于本地签发，因为默认值可能会用它，而且它是一份真实的权限：
 
@@ -222,7 +225,7 @@ token 文件。在 Harness 提供它之前，上面三种模式就是诚实的�
 | 这个 harness home 里从没跑过 `dsh web` | 跑一次——`client-connection/browser-session` 记录是那时才建立的；或者改用 `sessionMode: "managed"` |
 | `managed` 模式下 `PATH` 里没有 `dsh` | 托管启动会先用 `npx` 重试；那也失败时，面板给出 **Install Host**；Windows 和 macOS 上装桌面端也会顺带把 `dsh` 注册好 |
 | `managed` 跑了但 `dsh` 立刻退出 | 通常是对端端口已被占用——日志里有子进程自己打出的最后几行 |
-| 你在 `paste` 模式下还没粘贴过 | 执行 **DeepSeek Harness: Use Launch URL** |
+| 你在 `paste` 模式下还没粘贴过 | 执行 **DeepSeek Harness: Use Launch URL or Authorization Code** |
 
 以任何方式拿到的 cookie，之后都有自己的生命周期：扩展把它存进 VS Code 的 secret storage
 （系统钥匙串，**不会**写入 `settings.json`），`dsh web` 重启不会失效，只有在过期或你改了
@@ -249,7 +252,7 @@ authority）。
 - `DeepSeek Harness: Connect` / `Reconnect` / `Disconnect`（连接 / 重连 / 断开）——**Reconnect**（同时也是面板标题的 ⟳ 按钮、以及状态行里常驻的那个按钮）会先拆掉当前连接再重新协商一次
 - `DeepSeek Harness: Diagnostics`（诊断）——一份文档：运行时版本、本扩展的版本、连接状态、这台 Host 实际提供哪些能力、以及最近一次错误。带一个**复制脱敏报告**动作；其中不含任何凭据内容
 - `DeepSeek Harness: Clear Session Token`（清除会话 token）——删除已存储的 cookie 并重连（`credentials` 下会重新签一个，`managed` 下会重新起一个 Host；切换 `dsh web` 实例前用它）
-- `DeepSeek Harness: Use Launch URL`（使用启动 URL）——粘贴 Host 打印的那行 `dsh web: http://…` 并采用它的会话。这就是 `paste` 那条路，任何模式下都能用
+- `DeepSeek Harness: Use Launch URL or Authorization Code or Authorization Code`（使用启动 URL 或授权码）——粘贴 Host 打印的完整 `dsh web: http://…/?token=…` 行，或者单独一个 token/授权码；插件自动兑换 v1 或 v2 会话并连上。这就是 `paste` 那条路，也是远程自动握手，任何模式下都能用
 - `DeepSeek Harness: Switch to Auto and Connect`（切到 auto 并连接）——状态行那个修复按钮执行的就是它：把 `sessionMode` 持久化成 `"auto"` 再强制重连，是 `credentials` 下「没有任何东西在听」的一键答案
 - `DeepSeek Harness: New Session`（在当前工作区新建会话）
 - `DeepSeek Harness: Refresh Sessions`（刷新会话列表）
@@ -262,7 +265,7 @@ authority）。
 - `DeepSeek Harness: Archive Session`（归档会话）——从当前工作区列表归档
 - `DeepSeek Harness: Attach File to Session`（附加文件到会话）——为下一条提示暂存本地图片/文件（图片走 `session/prompt` 内联部件；其它文件上传到 `POST /api/session/uploadFileBinary` 并按回执引用）。也可通过 📎 按钮、或直接往输入框粘贴/拖拽触发
 - `DeepSeek Harness: Install Host`（安装 Host）——在**扩展宿主**里安装 `dsh` CLI，在一段远程连接上，扩展宿主就是远程那台机器。会先确认，并指名将要写入的那台机器；执行 `npm i -g @deepseek-ai/dsh`；从不提权，所以系统自有的 `npm` prefix 报出来的是它自己的 `EACCES`，而不是去要管理员权限
-- `DeepSeek Harness: Open Web UI`（打开 Web UI）——在浏览器里打开那个带 token 的启动 URL。无论哪条路给扩展留下了一个 URL——托管启动的，还是你自己粘贴的——它都会用；`credentials` 模式下没有 token 可加，它会直说
+- `DeepSeek Harness: Open Web UI`（打开 Web UI）——在浏览器里打开带 token 的启动 URL，或把已存 cookie 桥接进浏览器。远程窗口下 URL 与一次性 cookie 桥都走 `asExternalUri` 端口转发，需要时自动完成授权码握手
 - `DeepSeek Harness: Show Logs`（显示日志，即 `DeepSeek Harness` 输出通道）
 
 这六个控制项同时也在侧边栏的 **Controls（控制）** 面板里，面板还会显示 host
@@ -311,7 +314,7 @@ path"`、`@dir/`，可带 `:L<n>` / `:L<n>-L<m>` 后缀；从 `@` 补全列表�
 一个独立的 Node 脚本用真实客户端代码驱动一个**假**的 harness（假实现照 `0.2.1-alpha.2` 的服务端那一半写死）—— 不需要 `dsh web`：
 
 ```bash
-npm run protocol-test    # 605 项断言：双流传输拆分（$events 白名单 vs
+npm run protocol-test    # 644 项断言：双流传输拆分（$events 白名单 vs
                          # session/follow）、线缆协商（点分/斜杠、cookie 门禁、
                          # 事件套接字）、认证、cookie 派生、{args} payload、
                          # 审批与提问两条瀑布（Allow/Deny 的确切信封、cancel 撤卡、
@@ -400,9 +403,9 @@ npm run build            # esbuild → dist/extension.js
 npm run watch            # 变更时自动重建
 npm run typecheck
 npm run check-versions   # 每一个版本展示面都必须和 package.json 一致
-npm run protocol-test    # 针对假 harness 的 605 项协议断言
+npm run protocol-test    # 针对假 harness 的 644 项协议断言
 npm run protocol-probe   # 报告真实 dsh web 暴露了什么
-npm run package          # → harness-connector-deepseek-0.4.2.vsix
+npm run package          # → harness-connector-deepseek-0.4.3.vsix
 ```
 
 在 VS Code 中按 `F5` 启动带有该扩展的扩展开发宿主。
@@ -472,7 +475,7 @@ npm run package          # → harness-connector-deepseek-0.4.2.vsix
   探测 46 个 loopback 监听，命中 1 个 Host，并归因到 `desktop` profile 里钉的端口。
 - **三条取会话的路，落点各不相同。** `credentials` 打开一个同时装着 API key 的文件；`managed`
   起一个它自己拥有、退出时停掉的进程；`paste` 两样都不碰。面板会说清当下走的是哪一条，而不是把它们
-  摆成等价的选项；`Open Web UI` 也只在交换过 token 的那两条路上加得上 token。
+  摆成等价的选项；`Open Web UI` 在交换过 token 的路上用启动 URL，其余路用一次性跳转把 cookie 交给浏览器。
 - **一次状态推送很贵，所以推送次数和"真的有变化"的次数一样多。** webview 收到一次被接受
   的推送，就会把 `#messages` 拆掉、逐条重建，所以凡是要发布的东西都必须真的有东西可发布。
   在一条 72 条记录的会话上实测：一个审批/提问事件过去要花 2 次推送、约 70 KB、2 次完整重建，
@@ -482,11 +485,13 @@ npm run package          # → harness-connector-deepseek-0.4.2.vsix
 
 ## 远程开发
 
-**Harness 和 VS Code 窗口必须在同一台机器上。** 这不是偏好，也不是某个设置：只要
+**Harness 和扩展宿主必须在同一台机器上。** 这不是偏好，也不是某个设置：只要
 host 不是 `127.0.0.1`、`localhost` 或 `::1`，扩展就会拒绝，而且是在打开套接字之前
 拒绝——做这个决定的代码集中在一个模块里（`src/harness/endpoint.ts`）。这个拒绝是
 刻意的。DSH 写盘、下一步再读回来，所以「Harness 在改一台机器的文件、而你看的是另一
-台机器的工作区」不是一种打了折扣的配置，而是另一种东西。
+台机器的工作区」不是一种打了折扣的配置，而是另一种东西。在 Remote-SSH、WSL 或开发
+容器窗口里，扩展宿主**就在远端**，所以「同一台机器」指的是远端；VS Code 自己的端口
+转发会把你笔记本上的浏览器带到那个回环地址。
 
 有两道互相独立的围栏，而且两道都得挪开才谈得上远程：
 
@@ -503,14 +508,23 @@ host 不是 `127.0.0.1`、`localhost` 或 `::1`，扩展就会拒绝，而且是
 
 | 场景 | 状态 | 含义 |
 | --- | --- | --- |
-| **本地窗口** | ✅ **已实测** | 受支持的组合，也是本机唯一端到端跑过的组合：对 `127.0.0.1:3080` 上一个活 Host 跑通 **42/42** 条集成断言，外加 605 条协议断言和 96 条端到端断言。 |
-| **Remote-SSH** | ⚠️ **未实测**——本机没有 SSH 服务（`localhost:22` 拒绝连接） | 当 Harness 跑在**远端机器上**时可用。扩展声明了 `extensionKind: "workspace"`，所以在远程窗口里它的扩展宿主就运行在远端：读远端的 `$DSH_HOME`、枚举远端的监听表、连远端的回环。你笔记本上的 Harness 从那里连不到——也不该连得到，因为它要改的工作区并不是你打开的这个。 |
+| **本地窗口** | ✅ **已实测** | 受支持的组合，也是本机唯一端到端跑过的组合：对 `127.0.0.1:3080` 上一个活 Host 跑通 **42/42** 条集成断言，外加 644 条协议断言和 96 条端到端断言。 |
+| **Remote-SSH** | ⚠️ **本机无真实 SSH 服务**——已用不同本地端口的原始 TCP 转发代理验证 | 当 Harness 跑在**远端机器上**时可用。`extensionKind: "workspace"` 让扩展宿主运行在远端：读远端 `$DSH_HOME`、枚举远端监听表、连远端回环，并通过 `asExternalUri` 把 Web UI 转发给浏览器。握手走本机凭据或授权码；你笔记本上的 Harness 从那里连不到——也不该连得到，因为它要改的工作区并不是你打开的这个。 |
 | **WSL** | ⚠️ **未实测**——`wsl.exe` 在本沙箱的程序黑名单上，根本起不来 | 形状和 Remote-SSH 一样：在发行版里跑 `dsh web`。VS Code 把 WSL 当作一个普通远程交给扩展，所以不需要任何 WSL 专属处理。 |
 | **开发容器** | ⚠️ **未实测**——本机没有装 `docker` | 形状还是一样：在容器里跑 `dsh web`。注意被读的是容器自己的 `$DSH_HOME/.credentials.yaml`，不是宿主机的。 |
 
 三行写着**未实测**，这是量出来的答案，不是含糊其辞：沙箱拒绝启动 `wsl.exe`，`docker`
 没有安装，也没有可连接的 SSH 服务。真正测到的是决定这四行的那部分——围栏和绑定——
 而它在四种场景里完全一样。四行之间的区别只在于扩展宿主和 Harness 一起落在哪台机器上。
+
+### 远程访问自动握手
+
+从远程窗口打开 Web UI 过去只会甩一句「去你笔记本上跑 `dsh web`」。现在客户端地址经
+`vscode.env.asExternalUri` 解析：
+
+- **启动 URL**（`?token=…`）直接转发——token 在查询串里校验，任何转发端口都有效。
+- **已存或铸签的 cookie** 经一次性回环 302 交给浏览器，跳转目标是转发后的地址。VS Code 选了不同本地端口时，允许本地签名的模式会按转发 authority 重铸 cookie；否则把精确的 `ssh -L <port>:127.0.0.1:<port> <ssh-host>` 命令复制到剪贴板。
+- **授权码**（完整 `dsh web: …/?token=…` 行或单独 token）先试 `/?token=`、再试 `/connect?token=…&interactions=answer`，覆盖 v1 浏览器 cookie 与新版 v2 API-peer cookie；授权码留在内存里，重连时自动再握手。
 
 ### 怎么在远程上弄到一个 `dsh`
 
@@ -547,7 +561,7 @@ host 不是 `127.0.0.1`、`localhost` 或 `::1`，扩展就会拒绝，而且是
 - **图片能不能用取决于模型。** 模型是否吃图并不在 `session/modelCatalog` 里发布，插件只能把宿主的裁决透传：不吃图的模型会让 prompt 失败并返回 `MODEL_DOES_NOT_SUPPORT_IMAGES`，面板会提示你去 Controls 换模型。已暂存的附件会**保留**，方便重试。
 - **暂存文件绑定进程。** 上传回执同时绑定会话**和**正在运行的 `dsh web` 进程，宿主重启后必须重新选文件。
 - 历史记录加载最近约 50 条消息；"加载更早"是未来版本的计划。
-- **「Open Web UI」只能加上扩展拿到过的那个 token。** 三条会话路线里有两条会给它留下一条启动 URL，它打开的就是那条。`credentials` 模式不会：cookie 是从签名密钥直接铸出来的，中间没有任何 token 交换，所以根本没有 token 可放进 URL——这条命令会直说，而不是去打开一个答 `401` 的页面。那种情况下 URL 在跑着 `dsh web` 的那个终端里。
+- **「Open Web UI」需要一条启动 URL，或一个 Host 认可的 cookie。** 三条路线里有两条会留下启动 URL；`credentials` 直接从签名密钥铸 cookie、没有 token 交换，所以这条命令改用一次性回环跳转把 cookie 交给浏览器，而不是拼出一个答 `401` 的 URL。在 Remote-SSH 下两者都走 `asExternalUri` 端口转发，不必手工 `ssh -L`。
 - "Open Web UI" 中的会话深链接不做猜测——只打开 Harness 首页。
 - 未知的 harness 事件类型会被忽略（协议是可合并扩展的）；它们不会导致客户端崩溃，但也不会渲染。
 - **一次回退是把抓到的 `before` 文本写回去——不走 `git checkout`。** 写之前它会检查盘上的文件是否仍等于 review 建立时抓到的 `after`，以及是否有编辑器带着未保存的改动。两者只要有一个变过，回退就会被拒绝并把该文件标为冲突，而不是覆盖。正是这道闸让「不用问就能撤销」这件事是安全的，也是它能说「不」的原因。

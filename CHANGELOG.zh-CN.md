@@ -5,6 +5,22 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.3] — 2026-12-30
+
+一句话：**明确支持所有 dsh 版本；远程访问自动握手，并兼容授权码机制。**
+
+### 新增
+
+- **全版本 dsh，一个客户端（核心卖点）。** 连接时自动协商端点风格（`slash` / `dot`）、认证门（无认证 / cookie）、事件套接字（`/api/remote.mux` / `/api/events.mux`）、方法别名（`session/modelCatalog` → `models/catalog`）、参数形状以及基于 `meta.diffs` 的文件 review。`0.1.x` 无认证 Host、`0.2.x` cookie Host、`0.3.x` 带 `models/catalog` 和 `apply_patch` 的 Host 用同一个 VSIX 驱动。README 与包元数据已明确注明。
+- **远程访问自动握手。** Remote-SSH / WSL / 开发容器窗口下，Web UI URL 与一次性 cookie 桥都经 `vscode.env.asExternalUri` 解析；VS Code 选了不同本地端口时，允许本地签名的模式会按转发 authority 重铸 cookie，不让浏览器停在 401；否则复制精确的 `ssh -L` 命令。
+- **兼容授权码机制。** `Use Launch URL or Authorization Code` 接受完整 `dsh web: …/?token=…` 行或单独 token，依次尝试 `/?token=`（v1 浏览器 cookie）与 `/connect?token=…&interactions=answer`（v2 API-peer cookie），并把授权码留在内存里供重连自动再握手。
+
+### 验证
+
+- 协议断言 **625 → 644**：授权码解析、v1/v2 兑换、重连重放、远程握手决策。
+- `tsc --noEmit` 干净；e2e 链路全过；版本门禁 **52** 全过。
+- 实机 `dsh 0.3.0-rc.x`（Node 24.24.0）：控制面 **13/13**；`npm run verify-webui`（`DSH_FORWARDED_PORT`）验证了不同本地端口的 cookie 转发桥。
+
 ## [0.4.2] — 2026-12-26
 
 一句话：**dsh 0.3.0 不用换插件就能跑，侧边栏也能一眼看出当前会话能不能写盘。**

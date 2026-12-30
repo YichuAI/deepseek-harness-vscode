@@ -355,7 +355,7 @@ export const CLIENT_SCRIPT = /* js */ `
       setButtons([
         { label: 'Diagnostics', action: 'showDiagnostics' },
         { label: 'Show logs', action: 'showLogs' },
-        { label: 'Open Web UI', action: 'openWebUI' }
+        { label: state.remoteName ? 'Open Web UI (needs port forward)' : 'Open Web UI', action: 'openWebUI' }
       ])));
     body.appendChild(setRow('Shortcuts',
       'Enter sends · Shift+Enter newline · / commands · @ file references · F6 search · F7 inspector · F8 attach',
@@ -468,6 +468,20 @@ export const CLIENT_SCRIPT = /* js */ `
     setDot(conn);
     const labels = { disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', error: 'Connection error' };
     $('status-text').textContent = labels[conn] || conn;
+    // Remote window: the browser opens the Host through a forwarded port, so say
+    // so on the status row before the user clicks Open Web UI.
+    const openWebLink = $('open-web-link');
+    if (state.remoteName) {
+      $('status-text').textContent += ' · remote (port forward)';
+      openWebLink.textContent = conn === 'connected'
+        ? 'Open in DeepSeek Harness Web UI (via port forward) ↗'
+        : 'Open in DeepSeek Harness Web UI (needs port forward) ↗';
+      openWebLink.title = 'VS Code forwards the remote loopback to your browser. '
+        + 'If the forwarded port differs from the Host port, copy the ssh -L command from the dialog.';
+    } else {
+      openWebLink.textContent = 'Open in DeepSeek Harness Web UI ↗';
+      openWebLink.title = '';
+    }
     // "Disconnected" was the same three words whether nothing was listening, the
     // Host refused our cookie, or a proxy held the port — so the first thing you
     // had to do was guess. When the controller has classified the failure, say

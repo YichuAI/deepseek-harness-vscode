@@ -51,6 +51,7 @@
  */
 
 import { createHash, createHmac } from 'node:crypto'
+import { parseAuthorizationInput } from '../app/remote-handshake.ts'
 import { authorityOf } from './endpoint.ts'
 import { firstHeader, httpRequest } from './http.ts'
 import {
@@ -154,6 +155,10 @@ export class BrowserSessionAuth {
    * back to v2 without asking the user to paste the same line twice.
    */
   private launchToken: string | undefined
+  /** Headers of the last exchange attempt, for `Set-Cookie` parsing. */
+  private lastHeaders: Record<string, string | string[] | undefined> = {}
+  /** HTTP status of the last refused exchange, for the error message. */
+  private lastAuthStatus = 0
 
   constructor(private readonly opts: BrowserSessionAuthOptions) {}
 
@@ -350,101 +355,159 @@ export class BrowserSessionAuth {
   }
 
   /**
-   * Adopt a `dsh web` launch URL: exchange its process token for a session cookie
-   * and persist it.
+   * Exchange an authorization code for a browser-session cookie.
    *
-   * @param launchUrl - the full `dsh web: http://…/?token=…` line (extra prose is tolerated).
-   * @returns the origin the cookie belongs to, so the caller can retarget the client.
-   * @throws HarnessAuthRequiredError when the URL has no token or the exchange is refused.
+   * Accepts a full `dsh web: http://…/?token=…` line, a `?token=…` fragment, or
+   * a bare token. Two Host routes are tried in order so the same input works on
+   * every dsh version without asking the user which one they are running:
+   *
+   *   1. `GET /?token=<code>` → `303` + v1 browser cookie (all hosts);
+   *   2. `GET /connect?token=<code>&interactions=answer` → `302` + v2 API-peer
+   *      cookie (0.2.3+/0.3.x, where an independent automation Peer is issued).
+   *
+   * The code is kept in memory only, so a reconnect can replay it if the Host
+   * restarts or rejects the stored cookie — no second paste.
    */
-  async adoptLaunchUrl(launchUrl: string): Promise<{ host: string; port: number }> {
-    const url = extractLaunchUrl(launchUrl)
-    if (url === undefined) {
-      throw new HarnessAuthRequiredError(
-        'That does not look like a `dsh web` launch URL. Expected something like '
-        + 'http://127.0.0.1:3080/?token=…',
-      )
-    }
-    const token = url.searchParams.get('token')
-    if (token === null || token === '') {
-      throw new HarnessAuthRequiredError(
-        'The launch URL carries no token=… parameter. Copy the whole `dsh web: …` line the CLI printed.',
-      )
-    }
-    // Kept for the API-peer fallback. Never persisted: a restart mints a new one.
-    this.launchToken = token
-    const host = url.hostname
-    const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)
-    const authority = authorityOf(url.hostname, port)
-    if (authority !== url.host) {
-      // `url.host` already carries the port when it is non-default; keep them in sync.
-      this.opts.log(`auth: normalised authority ${url.host} → ${authority}`)
-    }
+  async authorizeWithCode(raw: string): Promise<'v1' | 'v2' | undefined> {
+    const parsed = parseAuthorizationInput(raw, { host: this.opts.host, port: this.opts.port })
+    if (parsed === undefined) return undefined
+    const host = parsed.fromUrl ? parsed.host : this.opts.host
+    const port = parsed.fromUrl ? parsed.port : this.opts.port
+    const authority = authorityOf(host, port)
+    this.opts.host = host
+    this.opts.port = port
+    this.launchToken = parsed.token
 
-    // Re-adopting the exact Host we already redeemed this URL from.
-    //
-    // Managed launch reaches here on every reconnect: the launcher keeps its
-    // child alive across connect attempts, so the second connect gets the same
-    // launch URL back.
-    //
-    // Redeeming it again would *work* — upstream's `authorizeIndex` compares the
-    // query token against the process secret with `timingSafeEqual` on every
-    // request, so a launch token is a reusable per-process secret rather than a
-    // single-use grant (verified in `dsh-client-connection/lib/index.js`). This
-    // guard is therefore about not doing pointless work on every reconnect, not
-    // about avoiding a refusal.
-    //
-    // The comparison is against the URL rather than the authority, and that part
-    // does matter: a *new* Host can bind a port a dead one just released, and a
-    // persisted cookie for that authority belongs to the old Host's secret. There
-    // the fresh token is the only thing that works, so matching on authority
-    // alone would turn a port reuse into "authentication failed" with no way out.
+    // Re-adopting the exact Host we already redeemed this URL from — see
+    // `adoptLaunchUrl`. A launch token is a reusable per-process secret, but a
+    // *new* Host on a reused port needs the fresh exchange.
     if (
-      this.adoptedLaunchUrl === url.href
+      parsed.launchUrl !== undefined
+      && this.adoptedLaunchUrl === parsed.launchUrl
       && this.session !== undefined
       && this.session.authority === authority
       && this.cookieHeader() !== undefined
     ) {
       this.opts.log(`auth: ${authority} is the Host we already redeemed this launch URL from; not exchanging again`)
-      return { host: url.hostname, port }
+      return this.sessionKind()
     }
 
-    // The exchange must hit the exact origin: the cookie is bound to the Host header.
-    const res = await httpRequest({
-      host: url.hostname,
-      port,
-      method: 'GET',
-      path: `/?token=${encodeURIComponent(token)}`,
-    })
-    if (res.status !== 303) {
-      throw new HarnessAuthRequiredError(
-        res.status === 401
+    const cookieFrom = (status: number, path: string, kind: 'v1' | 'v2', url: string | undefined): 'v1' | 'v2' | undefined => {
+      const header = firstHeader(this.lastHeaders, 'set-cookie')
+      const value = header === undefined ? undefined : parseSetCookie(header)
+      if (value === undefined) return undefined
+      this.session = {
+        authority,
+        name: value.name,
+        value: value.value,
+        expiresAt: value.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
+        kind,
+      }
+      this.mintedLocally = false
+      this.rejected = false
+      this.adoptedLaunchUrl = url
+      void this.opts.store.save(JSON.stringify(this.session))
+      this.opts.log(`auth: acquired ${value.name} for ${authority} via ${path} (${status}, ${kind})`)
+      return kind
+    }
+
+    // Route 1: the launch-token exchange every dsh version understands.
+    let status = 0
+    this.lastHeaders = {}
+    try {
+      const res = await httpRequest({
+        host, port, method: 'GET',
+        path: `/?token=${encodeURIComponent(parsed.token)}`,
+      })
+      status = res.status
+      this.lastHeaders = res.headers
+      if (res.status === 303) {
+        const kind = cookieFrom(res.status, '/?token=', 'v1', parsed.launchUrl)
+        if (kind !== undefined) return kind
+      }
+    } catch (e) {
+      this.opts.log(`auth: /?token= failed — ${e instanceof Error ? e.message : String(e)}`)
+    }
+
+    // Route 2: the authorization-code / API-peer route on newer hosts.
+    try {
+      const res = await httpRequest({
+        host, port, method: 'GET',
+        path: `/connect?token=${encodeURIComponent(parsed.token)}&interactions=answer`,
+        timeoutMs: 5_000,
+      })
+      status = res.status
+      this.lastHeaders = res.headers
+      if (res.status === 302) {
+        const kind = cookieFrom(res.status, '/connect', 'v2', undefined)
+        if (kind !== undefined) return kind
+      }
+    } catch (e) {
+      this.opts.log(`auth: /connect failed — ${e instanceof Error ? e.message : String(e)}`)
+    }
+    this.lastAuthStatus = status
+    return undefined
+  }
+
+  /** Replay the authorization code we already hold, if any. */
+  async reauthorizeWithCode(): Promise<boolean> {
+    if (this.launchToken === undefined || this.launchToken === '') return false
+    return await this.authorizeWithCode(this.launchToken) !== undefined
+  }
+
+  /** The in-memory authorization code, for the remote browser handshake. */
+  authorizationCode(): string | undefined {
+    return this.launchToken
+  }
+
+  /**
+   * Adopt a `dsh web` launch line or a bare authorization code, exchange it for
+   * a session cookie and persist it.
+   *
+   * @returns the origin the cookie belongs to, so the caller can retarget the client.
+   * @throws HarnessAuthRequiredError when the input is unusable or refused.
+   */
+  async adoptLaunchUrl(launchUrl: string): Promise<{ host: string; port: number }> {
+    const ok = await this.authorizeWithCode(launchUrl)
+    if (ok !== undefined) return { host: this.opts.host, port: this.opts.port }
+    const status = this.lastAuthStatus
+    throw new HarnessAuthRequiredError(
+      status === 0
+        ? 'That does not look like a `dsh web` launch URL or an authorization code. Paste the whole '
+          + '`dsh web: http://127.0.0.1:3080/?token=…` line, or just the token.'
+        : status === 401
           ? 'The harness rejected that token. It is valid only for the current `dsh web` process — '
             + 'restarting `dsh web` mints a new one, so copy the latest line.'
-          : `Token exchange returned HTTP ${String(res.status)} instead of 303.`,
-      )
-    }
-    const raw = firstHeader(res.headers, 'set-cookie')
-    if (raw === undefined) {
-      throw new HarnessAuthRequiredError('The token exchange returned no Set-Cookie header.')
-    }
-    const parsed = parseSetCookie(raw)
-    if (parsed === undefined) {
-      throw new HarnessAuthRequiredError('The token exchange returned a Set-Cookie header we could not parse.')
-    }
+          : `Token exchange returned HTTP ${String(status)} instead of a session cookie.`,
+    )
+  }
 
-    this.session = {
-      authority,
-      name: parsed.name,
-      value: parsed.value,
-      expiresAt: parsed.expiresAt ?? Date.now() + 30 * 24 * 60 * 60 * 1000,
-      kind: 'v1',
+  /**
+   * Mint a cookie for a *different* authority on the same loopback Host.
+   *
+   * Remote-SSH port forwarding may give the client a different local port from
+   * the remote Host's port. The Host still sees the client's `Host` header, so
+   * both the cookie name and the signed payload have to match that authority.
+   * This is permission-equivalent to {@link tryMintLocalSession} — same secret,
+   * same TTL — and gated by the same `allowLocalMint` flag so `managed` and
+   * `paste` never read the credential file behind the user's back.
+   */
+  async cookieForAuthority(authority: string): Promise<string | undefined> {
+    if (!this.opts.allowLocalMint) return undefined
+    const outcome = await readBrowserSessionSecret()
+    if ('gap' in outcome) {
+      this.selfMintGap = outcome.gap
+      this.opts.log(`auth: cannot mint for ${authority} — ${describeSecretGap(outcome.gap)}`)
+      return undefined
     }
-    this.rejected = false
-    this.adoptedLaunchUrl = url.href
-    await this.opts.store.save(JSON.stringify(this.session))
-    this.opts.log(`auth: acquired ${parsed.name} for ${authority}, valid until ${new Date(this.session.expiresAt).toISOString()}`)
-    return { host: url.hostname, port }
+    const issuedAt = Date.now()
+    const value = encodeCookie({
+      version: COOKIE_PAYLOAD_VERSION,
+      authority,
+      issuedAt,
+      expiresAt: issuedAt + SELF_MINTED_TTL_MS,
+    }, outcome.secret)
+    return `${cookieNameForAuthority(authority)}=${value}`
   }
 
   /** Re-read this plugin's configured target (config changes keep the same auth object). */
@@ -493,17 +556,6 @@ export class BrowserSessionAuth {
    */
   localMintEnabled(): boolean {
     return this.opts.allowLocalMint === true
-  }
-}
-
-/** Find the first `http(s)://…` token inside a pasted CLI line. */
-function extractLaunchUrl(text: string): URL | undefined {
-  const match = /https?:\/\/\S+/u.exec(text.trim())
-  if (match === null) return undefined
-  try {
-    return new URL(match[0])
-  } catch {
-    return undefined
   }
 }
 

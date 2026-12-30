@@ -31,7 +31,9 @@ import {
   USE_LAUNCH_URL_COMMAND,
   type SessionMode,
 } from './app/session-mode.ts'
-import { openWebUiWithCookie } from './app/web-ui-bridge.ts'
+import { openWebUiWithCookie, targetUrl } from './app/web-ui-bridge.ts'
+import { parseExternalTarget, sshForwardCommand } from './app/remote-forward.ts'
+import { planRemoteHandshake, REMOTE_HANDSHAKE_TEXT } from './app/remote-handshake.ts'
 import { DSH_REVIEW_SCHEME } from './review/virtualDocument.ts'
 import type { PendingAttachmentPayload, WebviewAction } from './view/provider.ts'
 import { HarnessWebviewViewProvider, type UiState } from './view/provider.ts'
@@ -151,6 +153,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       autoDiscover: cfg.autoDiscover,
       launchCommand: cfg.launchCommand,
     }
+    state.remoteName = vscode.env.remoteName
     for (const l of stateListeners) { try { l(state) } catch { /* swallow listener errors */ } }
   }
 
@@ -347,6 +350,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
    * offer, `credentials` with no live cookie, fell into the same sentence as both.
    * The mode now travels in as the mode, and every branch ends in a step.
    */
+  /**
+   * Resolve a remote loopback address to the one the local browser can open.
+   *
+   * `asExternalUri` is what makes Remote-SSH work without a static refusal: VS
+   * Code forwards the port on the remote and returns the client-side address.
+   * Returns `undefined` on failure so the caller can say so instead of opening
+   * a URL that points at the laptop's own loopback.
+   */
+  const resolveExternalUrl = async (url: string): Promise<string | undefined> => {
+    try {
+      return (await vscode.env.asExternalUri(vscode.Uri.parse(url))).toString()
+    } catch (e) {
+      log.info(`openWebUI: asExternalUri failed for ${url}: ${e instanceof Error ? e.message : String(e)}`)
+      return undefined
+    }
+  }
+
   const openWebUi = async (): Promise<void> => {
     // `auth.browserUrl()` is the pasted route and declines unless it is still
     // authenticated for the Host we are pointed at; `launcherForMode()` is only
@@ -354,6 +374,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // two of the three routes start nothing and their remedies are opposites.
     const target = client.target()
     const at = `${target.host}:${String(target.port)}`
+    const remote = vscode.env.remoteName !== undefined
+    const externalHref = remote
+      ? await resolveExternalUrl(targetUrl(target.host, target.port))
+      : undefined
+    const externalTarget = externalHref === undefined ? undefined : parseExternalTarget(externalHref)
     const adopted = auth.browserUrl()
     const plan = planOpenWebUi({
       launchedUrl: launcherForMode()?.launchUrl(),
@@ -368,16 +393,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (plan.url === adopted) {
         log.info('openWebUI: reopening the launch URL this session was adopted from')
       }
-      await vscode.env.openExternal(vscode.Uri.parse(plan.url))
+      // A launch URL carries a per-process token, so it works over any forwarded
+      // port — but only if the browser opens the forwarded address, not the
+      // laptop's own 127.0.0.1.
+      const url = remote ? await resolveExternalUrl(plan.url) : plan.url
+      if (url === undefined) {
+        void vscode.window.showWarningMessage(OPEN_WEB_UI_TEXT.cookieBridgeFailed)
+        return
+      }
+      await vscode.env.openExternal(vscode.Uri.parse(url))
       return
     }
 
     // The case that used to be a dead end: a Host we did not start, a cookie we
     // do hold. The Host accepts that cookie at `/` — measured, not assumed — so
-    // the only missing piece is putting it in the browser's jar.
-    if (plan.kind === 'open-with-cookie') {
+    // the only missing piece is putting it in the browser's jar. In a Remote
+    // window both the bridge listener and the redirect target go through
+    // `asExternalUri`; the cookie only works if the forwarded port is the same.
+    const bridgeCookie = async (): Promise<void> => {
       const cookie = auth.cookieHeader()
-      if (cookie === undefined) {
+      if (cookie === undefined || (remote && externalTarget === undefined)) {
         void vscode.window.showWarningMessage(OPEN_WEB_UI_TEXT.cookieBridgeFailed)
         return
       }
@@ -385,22 +420,70 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         host: target.host,
         port: target.port,
         cookie,
+        externalTarget,
+        cookieForAuthority: traitsOf(cfg.sessionMode).allowLocalMint
+          ? (authority) => auth.cookieForAuthority(authority)
+          : undefined,
+        resolveExternal: remote ? async (url) => {
+          const resolved = await resolveExternalUrl(url)
+          if (resolved === undefined) throw new Error('asExternalUri failed')
+          return resolved
+        } : undefined,
         openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url)),
         log: (m) => log.info(m),
       })
-      if (result === 'failed') {
+      if (result === 'authority-mismatch' && externalTarget !== undefined) {
+        const { action, dismiss } = OPEN_WEB_UI_TEXT.explainRemote
+        void vscode.window.showInformationMessage(
+          OPEN_WEB_UI_TEXT.cookieAuthorityMismatch(target.host, target.port, externalTarget.authority),
+          action,
+          dismiss,
+        ).then(async (choice) => {
+          if (choice === action) {
+            await vscode.env.clipboard.writeText(sshForwardCommand(target.host, target.port))
+          }
+        })
+      } else if (result === 'failed') {
         void vscode.window.showWarningMessage(OPEN_WEB_UI_TEXT.cookieBridgeFailed)
       }
+    }
+
+    if (plan.kind === 'open-with-cookie') {
+      await bridgeCookie()
       return
     }
 
     if (plan.kind === 'explain-remote') {
-      // `starts-host` names the mode it is talking about, so the copy is a
-      // function; `minted` describes the credential route and needs no argument.
-      const copy = OPEN_WEB_UI_TEXT.explainRemote[plan.reason]
+      // Remote handshake: if we already hold an authorization code (from a
+      // managed launch or a paste), exchange it automatically and bridge the
+      // resulting cookie — no manual `ssh -L` and no second paste.
+      const handshake = planRemoteHandshake({
+        remoteName: vscode.env.remoteName,
+        launchUrl: undefined,
+        authorizationCode: auth.authorizationCode(),
+        authenticated: auth.isReady(),
+      })
+      if (handshake.kind === 'exchange-code' && await auth.authorizeWithCode(handshake.token) !== undefined) {
+        log.info(`openWebUI: automatic remote handshake acquired a ${auth.sessionKind()} session`)
+        await bridgeCookie()
+        return
+      }
+      // Both reasons name the remote authority and the exact `ssh -L` command;
+      // `startsHost` also quotes the configured mode.
+      const copy = plan.reason === 'startsHost'
+        ? OPEN_WEB_UI_TEXT.explainRemote.startsHost(cfg.sessionMode, target.host, target.port)
+        : OPEN_WEB_UI_TEXT.explainRemote.minted(target.host, target.port)
+      const { action, dismiss } = OPEN_WEB_UI_TEXT.explainRemote
+      const codeAction = REMOTE_HANDSHAKE_TEXT.action
       void vscode.window.showInformationMessage(
-        typeof copy === 'function' ? copy(cfg.sessionMode) : copy,
-      )
+        copy, action, codeAction, dismiss,
+      ).then(async (choice) => {
+        if (choice === action) {
+          await vscode.env.clipboard.writeText(sshForwardCommand(target.host, target.port))
+        } else if (choice === codeAction) {
+          await vscode.commands.executeCommand(USE_LAUNCH_URL_COMMAND)
+        }
+      })
       return
     }
 
@@ -506,23 +589,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
    */
   const useLaunchUrl = async (): Promise<void> => {
     const pasted = await vscode.window.showInputBox({
-      title: 'DeepSeek Harness: Use Launch URL',
-      prompt: 'Paste the whole line `dsh web` printed — it carries the per-process token.',
-      placeHolder: 'dsh web: http://127.0.0.1:3080/?token=…',
+      title: 'DeepSeek Harness: Use Launch URL or Authorization Code',
+      prompt: 'Paste the whole line `dsh web` printed, or just its authorization code / token.',
+      placeHolder: 'dsh web: http://127.0.0.1:3080/?token=…  — or the bare token',
       ignoreFocusOut: true,
     })
     if (pasted === undefined || pasted.trim() === '') return
     try {
       const { host, port } = await auth.adoptLaunchUrl(pasted)
       client.retarget(host, port)
-      log.info(`auth: adopted a pasted launch URL for ${host}:${String(port)}`)
+      log.info(`auth: adopted a pasted launch URL or code for ${host}:${String(port)}`)
       await controller.doConnect()
+      // Remote window: the browser lives on the client, so offer the forwarded
+      // Web UI right after the handshake rather than leaving it behind a second
+      // command. Bad authority or a failed forward is handled by openWebUi.
+      if (vscode.env.remoteName !== undefined) await openWebUi()
     } catch (e) {
       // The exchange's own messages name the real problem ("that token is valid
       // only for the current `dsh web` process"), so they are shown verbatim
       // rather than wrapped in something vaguer.
       const msg = e instanceof Error ? e.message : String(e)
-      log.error('launch URL rejected: ' + msg)
+      log.error('launch URL / code rejected: ' + msg)
       void vscode.window.showErrorMessage('DeepSeek Harness: ' + msg)
     }
   }

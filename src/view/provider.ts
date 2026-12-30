@@ -74,6 +74,8 @@ export interface UiState {
   sessionUsage?: import('../conversation/usage.ts').SessionUsageState
   /** F6: session search panel state. */
   search?: import('../app/state.ts').SearchState | null
+  /** `vscode.env.remoteName`: set in Remote-SSH / WSL / dev-container windows. */
+  remoteName?: string
   /** F7: ring buffer of recently observed mux frames. */
   eventLog?: import('../app/state.ts').InspectorFrame[]
   /** `@` completion candidates for the active session (`fileReferences/list`). */
